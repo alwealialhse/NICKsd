@@ -310,7 +310,7 @@ img { display: block; max-width: 100%; }
 /* Reels */
 .screen.page-reels { background:#050506; }
 .reel-page { position:absolute; inset:0; overflow:hidden; background:#020203; }
-.reel-wallpaper { position:absolute; inset:0; background-image:linear-gradient(180deg,rgba(0,0,0,.35),transparent 30%,transparent 62%,rgba(0,0,0,.58)),url('assets/reel-background.webp'); background-position:center center; background-size:cover; }
+.reel-wallpaper { position:absolute; inset:0; background-image:linear-gradient(180deg,rgba(0,0,0,.35),transparent 30%,transparent 62%,rgba(0,0,0,.58)),url('/assets/reel-background.webp'); background-position:center center; background-size:cover; }
 .reel-top { position:absolute; z-index:2; top:24px; right:18px; display:flex; align-items:center; gap:10px; color:var(--cyan); font-size:22px; font-weight:900; }
 .reel-top svg { width:25px; height:25px; }
 .reel-actions { position:absolute; z-index:3; left:12px; top:42%; display:flex; flex-direction:column; align-items:center; gap:13px; }
@@ -435,7 +435,7 @@ img { display: block; max-width: 100%; }
 .external-actions .external-icon svg { width:24px; height:24px; }
 .external-actions .external-icon.gift { color:#f1c867; font-size:23px; }
 .follow-note { display:table; margin:7px 34px 0 auto; padding:4px 14px; border-radius:20px; color:#5dbdf3; background:#202124; font-size:13px; }
-.profile-compact { position:sticky; z-index:30; top:0; height:66px; margin-bottom:-66px; padding:0 14px; display:flex; align-items:center; gap:10px; direction:rtl; color:#fff; background-image:linear-gradient(90deg,rgba(0,0,0,.92),rgba(0,0,0,.36),rgba(0,0,0,.86)),url('assets/external-profile-cover.webp'); background-position:center 24%; background-size:cover; border-radius:0 0 18px 18px; border-bottom:1px solid rgba(255,255,255,.06); transform:translateY(-105%); transition:transform .22s ease; }
+.profile-compact { position:sticky; z-index:30; top:0; height:66px; margin-bottom:-66px; padding:0 14px; display:flex; align-items:center; gap:10px; direction:rtl; color:#fff; background-image:linear-gradient(90deg,rgba(0,0,0,.92),rgba(0,0,0,.36),rgba(0,0,0,.86)),url('/assets/external-profile-cover.webp'); background-position:center 24%; background-size:cover; border-radius:0 0 18px 18px; border-bottom:1px solid rgba(255,255,255,.06); transform:translateY(-105%); transition:transform .22s ease; }
 .profile-compact.visible { transform:translateY(0); }
 .compact-avatar { width:43px; height:43px; border-radius:50%; object-fit:cover; border:1px solid #ddd; flex:none; }
 .compact-name { min-width:0; flex:1; font-size:17px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -622,14 +622,14 @@ img { display: block; max-width: 100%; }
   padding:18px 13px 12px;
   scrollbar-width:none;
   background-color:#050607;
-  background-image:url('assets/chat-wallpaper.webp');
+  background-image:url('/assets/chat-wallpaper.webp');
   background-repeat:repeat-y;
   background-position:center top;
   background-size:100% auto;
 }
 .chatroom-scroll::-webkit-scrollbar,.chat-picker-body::-webkit-scrollbar,.chat-sticker-scroll::-webkit-scrollbar,.chat-emoji-scroll::-webkit-scrollbar { display:none; }
 .chatroom-page[data-background="plain"] .chatroom-scroll { background-image:none; background-color:#050607; }
-.chatroom-page[data-background="blue"] .chatroom-scroll { background-image:linear-gradient(rgba(4,19,32,.55),rgba(4,19,32,.55)),url('assets/chat-wallpaper.webp'); background-color:#07121b; background-size:100% 100%,100% auto; }
+.chatroom-page[data-background="blue"] .chatroom-scroll { background-image:linear-gradient(rgba(4,19,32,.55),rgba(4,19,32,.55)),url('/assets/chat-wallpaper.webp'); background-color:#07121b; background-size:100% 100%,100% auto; }
 .chat-empty-card {
   width:min(62%,282px);
   min-height:142px;
@@ -855,9 +855,9 @@ img { display: block; max-width: 100%; }
 .chat-wallpaper-choices { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:12px; }
 .chat-wallpaper-choice { position:relative; min-width:0; display:flex; flex-direction:column; align-items:center; gap:9px; padding:7px; border-radius:20px; color:#eee; background:#171719; }
 .chat-wallpaper-choice.active { box-shadow:inset 0 0 0 2px #20b7e9; }
-.chat-wallpaper-choice > span { width:100%; aspect-ratio:1.1; border-radius:14px; background:#050607 center/120px 120px url('assets/chat-wallpaper.webp'); }
+.chat-wallpaper-choice > span { width:100%; aspect-ratio:1.1; border-radius:14px; background:#050607 center/120px 120px url('/assets/chat-wallpaper.webp'); }
 .chat-wallpaper-choice > span.chat-wallpaper-plain { background:#050607; }
-.chat-wallpaper-choice > span.chat-wallpaper-blue { background-color:#07121b; background-image:linear-gradient(rgba(4,19,32,.5),rgba(4,19,32,.5)),url('assets/chat-wallpaper.webp'); }
+.chat-wallpaper-choice > span.chat-wallpaper-blue { background-color:#07121b; background-image:linear-gradient(rgba(4,19,32,.5),rgba(4,19,32,.5)),url('/assets/chat-wallpaper.webp'); }
 .chat-wallpaper-choice strong { font-size:13px; }
 .chat-wallpaper-choice i { position:absolute; top:11px; left:11px; width:22px; height:22px; display:grid; place-items:center; border-radius:50%; color:#07131b; background:#4dc4f0; font-size:14px; font-style:normal; font-weight:900; }
 .chat-confirm-sheet,.chat-report-sheet { padding-bottom:24px; }

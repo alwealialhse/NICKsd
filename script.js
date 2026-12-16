@@ -1,4 +1,15 @@
 /* Animeista — interactive reconstruction from the supplied mobile screenshots. */
+import {
+  auth,
+  createEmailAccount,
+  firebaseAuthErrorMessage,
+  onAuthStateChanged,
+  sendPasswordReset,
+  signOutCurrentUser,
+  signInWithEmail,
+  signInWithProvider
+} from './firebase.js';
+
 const ASSET = (name) => {
   const value = String(name || '');
   if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
@@ -34,6 +45,7 @@ const state = {
   authPassword: '',
   authName: '',
   authPasswordVisible: false,
+  authUser: null,
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
@@ -259,6 +271,7 @@ const categories = [
 
 function renderNav() {
   const nav = document.getElementById('app-nav');
+  const accountAvatar = state.authUser?.photoURL || 'avatar-mazn.webp';
   const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth'].includes(state.page);
   nav.classList.toggle('hidden', hidden);
   const active = state.page === 'community' ? 'community' : state.page === 'chats' || state.page === 'chatroom' || state.page === 'grouproom' || state.page === 'group-members' ? 'chats' : state.page === 'reels' ? 'reels' : state.page === 'more' || state.page === 'profile-detail' ? 'more' : 'home';
@@ -269,7 +282,7 @@ function renderNav() {
     { id: 'reels', label: 'ريلز', icon: 'reel' },
     { id: 'more', label: 'ملفي', image: true }
   ];
-  nav.innerHTML = items.map(item => `<button class="nav-item ${active === item.id ? 'active' : ''}" data-action="navigate" data-page="${item.id}" aria-label="${item.label}"><span class="nav-icon-wrap ${item.image ? 'nav-profile-wrap' : ''}">${item.image ? `<img class="nav-profile-img" src="${ASSET('avatar-mazn.webp')}" alt="الملف الشخصي">` : icon(item.icon)}${item.badge ? `<span class="nav-badge">${item.badge}</span>` : ''}</span></button>`).join('');
+  nav.innerHTML = items.map(item => `<button class="nav-item ${active === item.id ? 'active' : ''}" data-action="navigate" data-page="${item.id}" aria-label="${item.label}"><span class="nav-icon-wrap ${item.image ? 'nav-profile-wrap' : ''}">${item.image ? `<img class="nav-profile-img" src="${ASSET(accountAvatar)}" alt="الملف الشخصي">` : icon(item.icon)}${item.badge ? `<span class="nav-badge">${item.badge}</span>` : ''}</span></button>`).join('');
 }
 
 function homePage() {
@@ -379,9 +392,12 @@ function listItems(title) {
   return `<div class="more-list">${rows.map(([label,ico]) => `<button class="more-list-item" data-action="more-item" data-title="${esc(label)}">${icon(ico)}<span>${esc(label)}</span>${icon('chevron','chevron')}</button>`).join('')}</div>`;
 }
 function morePage() {
+  const accountName = state.authUser?.displayName || 'Mazn';
+  const accountHandle = state.authUser?.email || '@Mi1';
+  const accountAvatar = state.authUser?.photoURL || 'avatar-mazn.webp';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
-    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar('avatar-mazn.webp','Mazn','more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">Mazn</button><div class="more-account-handle">@Mi1</div><div class="account-badges"><span class="crown-badge">♛</span><span class="coin-badge">٠ ${icon('spark')}</span><span class="coin-badge gold-badge">١٨ 🪙</span></div></div><div class="account-utilities"><button data-action="open-accounts" aria-label="تبديل الحساب">${icon('refresh')}</button><button data-action="open-accounts" aria-label="الحسابات">🏛</button></div></section>
+    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="more-account-handle" dir="ltr">${esc(accountHandle)}</div><div class="account-badges"><span class="crown-badge">♛</span><span class="coin-badge">٠ ${icon('spark')}</span><span class="coin-badge gold-badge">١٨ 🪙</span></div></div><div class="account-utilities"><button data-action="open-accounts" aria-label="تبديل الحساب">${icon('refresh')}</button><button data-action="open-accounts" aria-label="الحسابات">🏛</button></div></section>
     <div class="profile-stats"><button class="profile-stat" data-action="more-item" data-title="المتابعون">٣٧٢ <span class="muted">المتابعين</span></button><button class="profile-stat" data-action="more-item" data-title="أتابع">٧٧ <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
@@ -403,9 +419,11 @@ const profileTabs = [
   ['posts','المنشورات'], ['mentions','الإشارات'], ['stats','إحصائيات'], ['anime','قائمة الأنمي'], ['manga','قائمة المانجا'], ['favorites','المفضلة'], ['reviews','المراجعات']
 ];
 function profileTop(isPublic) {
-  const target = state.targetUser || { name: 'Mazn', handle: '@Mi1', avatar: 'avatar-mazn.webp', cover: 'profile-cover.webp' };
-  const name = isPublic ? target.name : 'Mazn';
-  const handle = isPublic ? target.handle : '@Mi1';
+  const target = isPublic
+    ? (state.targetUser || { name: '《☆R_أوسكار☆》', handle: '@M_H', avatar: 'external-avatar.webp', cover: 'external-profile-cover.webp' })
+    : { name: state.authUser?.displayName || 'Mazn', handle: state.authUser?.email || '@Mi1', avatar: state.authUser?.photoURL || 'avatar-mazn.webp', cover: 'profile-cover.webp' };
+  const name = target.name;
+  const handle = target.handle;
   const chatIndex = Math.max(0,chats.findIndex(chat=>chat.name===name));
   const bio = isPublic ? (target.bio || '') : 'في قانون كبريائي لا أحب أن أمتلك شي متاح للجميع\n✋ رفعت الجلسة';
   const cover = isPublic ? (target.cover || 'external-profile-cover.webp') : 'profile-cover.webp';
@@ -425,12 +443,15 @@ function profileTop(isPublic) {
 }
 function profilePost(post, index) {
   const id = `profile-post-${index}`;
+  const accountName = state.authUser?.displayName || 'Mazn';
+  const accountHandle = state.authUser?.email || '@Mi1';
+  const accountAvatar = state.authUser?.photoURL || 'avatar-mazn.webp';
   const content = index === 0
     ? 'قصيرة، وشعرها طويل، وعيونها حلوة، وزادها الدلال حلاوة، وكأنها قطعة من القمر، فاجتمع فيها الجمال حتى عجز الوصف عن وصفها'
     : 'ويظن أن قلبي قد يميل لغيره وهل بعد حبك في الفؤاد سواه\n\nوإن بلغ الزعل منك عنان السماء فوالله ما كان لغيرك فيه مأوى\n\nأعاتبك والقلب رغم جفائه يظل يحبك، لا يريد سواك';
   const copy = index === 1 ? `<p class="post-copy"><span>ويظن أن قلبي قد يميل لغيره وهل بعد حبك في الفؤاد سواه</span><br><br><span style="color:#ee292f">وإن بلغ الزعل منك عنان السماء فوالله ما كان لغيرك فيه مأوى</span><br><br><span>أعاتبك والقلب رغم جفائه يظل يحبك، لا يريد سواك</span></p>` : `<p class="post-copy">${content.replace('عيونها','<span style="color:#e8323c">عيونها</span>')}</p>`;
   const liked = state.liked.has(id);
-  return `<article class="profile-post"><div class="post-head"><button data-action="open-own-profile">${avatar('avatar-mazn.webp','Mazn','avatar')}</button><div class="post-user"><div class="post-name-line">Mazn</div><div class="post-handle" dir="ltr">@Mi1&nbsp; • &nbsp;قبل شهر</div></div><button class="post-more" data-action="post-menu" data-id="${id}">•••</button></div>${copy}<div class="post-engagement"><span>٥</span><span class="reaction-stack"><span>😮</span><span>❤️</span><span>👍</span></span></div>${state.showReactionFor === id ? `<div class="reaction-tray">${['😡','😢','😎','😮','😂','🥰','❤️','👍'].map(emoji=>`<button data-action="choose-reaction" data-id="${id}" data-emoji="${emoji}">${emoji}</button>`).join('')}</div>`:''}<div class="post-actions"><button class="post-action ${liked ? 'liked' : ''}" data-action="like-post" data-id="${id}">${icon('like')}</button><button class="post-action" data-action="comments" data-id="${id}">٢ ${icon('comment')}</button></div>${index===0 && state.profileComments ? `<div class="comment-drawer-preview"><strong>جميع التعليقات</strong><p>تراباتي يا منقولي حبيبييييت هيك الشعر يا اما بلاش ✨🙏</p><a style="color:var(--cyan)">عرض 11 ردود</a></div>`:''}</article>`;
+  return `<article class="profile-post"><div class="post-head"><button data-action="open-own-profile">${avatar(accountAvatar,accountName,'avatar')}</button><div class="post-user"><div class="post-name-line">${esc(accountName)}</div><div class="post-handle" dir="ltr">${esc(accountHandle)}&nbsp; • &nbsp;قبل شهر</div></div><button class="post-more" data-action="post-menu" data-id="${id}">•••</button></div>${copy}<div class="post-engagement"><span>٥</span><span class="reaction-stack"><span>😮</span><span>❤️</span><span>👍</span></span></div>${state.showReactionFor === id ? `<div class="reaction-tray">${['😡','😢','😎','😮','😂','🥰','❤️','👍'].map(emoji=>`<button data-action="choose-reaction" data-id="${id}" data-emoji="${emoji}">${emoji}</button>`).join('')}</div>`:''}<div class="post-actions"><button class="post-action ${liked ? 'liked' : ''}" data-action="like-post" data-id="${id}">${icon('like')}</button><button class="post-action" data-action="comments" data-id="${id}">٢ ${icon('comment')}</button></div>${index===0 && state.profileComments ? `<div class="comment-drawer-preview"><strong>جميع التعليقات</strong><p>تراباتي يا منقولي حبيبييييت هيك الشعر يا اما بلاش ✨🙏</p><a style="color:var(--cyan)">عرض 11 ردود</a></div>`:''}</article>`;
 }
 function profileStats() {
   const colored = ['#3785ff','#f66c25','#0bb4df','#e61683','#05c653'];
@@ -666,7 +687,7 @@ function rulesPage() {
 function authPage() {
   const registering = state.authMode === 'register';
   const passwordType = state.authPasswordVisible ? 'text' : 'password';
-  return `<div class="auth-page ${registering?'is-registering':''}"><button type="button" class="auth-back" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt="Animeista"><section class="auth-content"><header class="auth-heading"><h1>${registering?'تسجيل جديد':'تسجيل الدخول'}</h1><p>${registering?'أنشئ حسابك للانضمام إلى أنميستا':'قم بتسجيل الدخول للمتابعة'}</p></header><form class="auth-form" data-form="auth">${registering?`<label class="auth-field"><input name="displayName" data-bind="auth-name" value="${esc(state.authName)}" placeholder="الاسم" autocomplete="name" required></label>`:''}<label class="auth-field"><input name="identifier" data-bind="auth-identifier" value="${esc(state.authIdentifier)}" placeholder="${registering?'البريد الإلكتروني':'اسم المستخدم أو البريد الإلكتروني'}" autocomplete="${registering?'email':'username'}" ${registering?'type="email"':'type="text"'} required></label><div class="auth-password-field"><input id="auth-password" name="password" data-bind="auth-password" value="${esc(state.authPassword)}" type="${passwordType}" placeholder="كلمة المرور" autocomplete="${registering?'new-password':'current-password'}" required><button type="button" class="auth-password-toggle" data-action="auth-toggle-password" aria-label="${state.authPasswordVisible?'إخفاء كلمة المرور':'إظهار كلمة المرور'}" aria-pressed="${state.authPasswordVisible}">${icon('eye')}</button></div>${!registering?'<button type="button" class="auth-forgot" data-action="auth-forgot">نسيت كلمة المرور؟</button>':''}<button type="submit" class="auth-submit">${registering?'تسجيل جديد':'تسجيل الدخول'}</button></form><div class="auth-divider"><i></i><span>أو تسجيل عن طريق</span><i></i></div><div class="auth-providers"><button type="button" class="auth-provider auth-google" data-action="auth-provider" data-provider="google"><svg class="auth-provider-icon google-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.5 9.5 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.9 6.1-15Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.4-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.8 1.9-5.2 0-9.6-3.5-11.2-8.2H5.9v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.8 27.7c-.4-1.2-.7-2.4-.7-3.7s.2-2.5.7-3.7v-5.2H5.9C4.5 17.7 3.7 20.7 3.7 24s.8 6.3 2.2 8.9l6.9-5.2Z"/><path fill="#EA4335" d="M24 12.1c3 0 5.6 1 7.7 3l5.8-5.8C34.1 6.1 29.5 4 24 4 16 4 9.2 8.5 5.9 15.1l6.9 5.2c1.6-4.7 6-8.2 11.2-8.2Z"/></svg><span>متابعة بحساب جوجل</span></button><button type="button" class="auth-provider auth-apple" data-action="auth-provider" data-provider="apple"><svg class="auth-provider-icon apple-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.365 1.43c0 1.14-.41 2.25-1.18 3.06-.79.89-2.11 1.57-3.3 1.48-.15-1.08.48-2.24 1.2-2.99.8-.84 2.16-1.48 3.28-1.55ZM20.99 17.01c-.58 1.3-.86 1.88-1.6 3.02-1.04 1.6-2.51 3.6-4.34 3.61-1.62.02-2.03-1.05-4.22-1.03-2.19.01-2.65 1.04-4.27 1.02-1.83-.02-3.22-1.82-4.26-3.42-2.93-4.51-3.24-9.8-1.42-12.6C2.19 5.63 4.52 4.5 6.57 4.5c2.08 0 3.38 1.03 5.1 1.03 1.66 0 2.67-1.03 5.06-1.03 1.81 0 3.74.99 5.11 2.69-4.49 2.46-3.77 8.87-.85 9.82Z"/></svg><span>متابعة بحساب أبل</span></button></div><p class="auth-switch"><span>${registering?'لديك حساب بالفعل؟':'ليس لديك حساب؟'}</span><button type="button" data-action="auth-toggle-mode">${registering?'تسجيل الدخول':'تسجيل جديد'}</button></p></section></div>`;
+  return `<div class="auth-page ${registering?'is-registering':''}"><button type="button" class="auth-back" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt="Animeista"><section class="auth-content"><header class="auth-heading"><h1>${registering?'تسجيل جديد':'تسجيل الدخول'}</h1><p>${registering?'أنشئ حسابك للانضمام إلى أنميستا':'قم بتسجيل الدخول للمتابعة'}</p></header><form class="auth-form" data-form="auth">${registering?`<label class="auth-field"><input name="displayName" data-bind="auth-name" value="${esc(state.authName)}" placeholder="الاسم" autocomplete="name" required></label>`:''}<label class="auth-field"><input name="identifier" data-bind="auth-identifier" value="${esc(state.authIdentifier)}" placeholder="${registering?'البريد الإلكتروني':'اسم المستخدم أو البريد الإلكتروني'}" autocomplete="${registering?'email':'username'}" ${registering?'type="email"':'type="text"'} required></label><div class="auth-password-field"><input id="auth-password" name="password" data-bind="auth-password" value="${esc(state.authPassword)}" type="${passwordType}" placeholder="كلمة المرور" autocomplete="${registering?'new-password':'current-password'}" ${registering?'minlength="6"':''} required><button type="button" class="auth-password-toggle" data-action="auth-toggle-password" aria-label="${state.authPasswordVisible?'إخفاء كلمة المرور':'إظهار كلمة المرور'}" aria-pressed="${state.authPasswordVisible}">${icon('eye')}</button></div>${!registering?'<button type="button" class="auth-forgot" data-action="auth-forgot">نسيت كلمة المرور؟</button>':''}<button type="submit" class="auth-submit">${registering?'تسجيل جديد':'تسجيل الدخول'}</button></form><div class="auth-divider"><i></i><span>أو تسجيل عن طريق</span><i></i></div><div class="auth-providers"><button type="button" class="auth-provider auth-google" data-action="auth-provider" data-provider="google"><svg class="auth-provider-icon google-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.5 9.5 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.9 6.1-15Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.4-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.8 1.9-5.2 0-9.6-3.5-11.2-8.2H5.9v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.8 27.7c-.4-1.2-.7-2.4-.7-3.7s.2-2.5.7-3.7v-5.2H5.9C4.5 17.7 3.7 20.7 3.7 24s.8 6.3 2.2 8.9l6.9-5.2Z"/><path fill="#EA4335" d="M24 12.1c3 0 5.6 1 7.7 3l5.8-5.8C34.1 6.1 29.5 4 24 4 16 4 9.2 8.5 5.9 15.1l6.9 5.2c1.6-4.7 6-8.2 11.2-8.2Z"/></svg><span>متابعة بحساب جوجل</span></button><button type="button" class="auth-provider auth-apple" data-action="auth-provider" data-provider="apple"><svg class="auth-provider-icon apple-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.365 1.43c0 1.14-.41 2.25-1.18 3.06-.79.89-2.11 1.57-3.3 1.48-.15-1.08.48-2.24 1.2-2.99.8-.84 2.16-1.48 3.28-1.55ZM20.99 17.01c-.58 1.3-.86 1.88-1.6 3.02-1.04 1.6-2.51 3.6-4.34 3.61-1.62.02-2.03-1.05-4.22-1.03-2.19.01-2.65 1.04-4.27 1.02-1.83-.02-3.22-1.82-4.26-3.42-2.93-4.51-3.24-9.8-1.42-12.6C2.19 5.63 4.52 4.5 6.57 4.5c2.08 0 3.38 1.03 5.1 1.03 1.66 0 2.67-1.03 5.06-1.03 1.81 0 3.74.99 5.11 2.69-4.49 2.46-3.77 8.87-.85 9.82Z"/></svg><span>متابعة بحساب أبل</span></button></div><p class="auth-switch"><span>${registering?'لديك حساب بالفعل؟':'ليس لديك حساب؟'}</span><button type="button" data-action="auth-toggle-mode">${registering?'تسجيل الدخول':'تسجيل جديد'}</button></p></section></div>`;
 }
 
 function renderModal() {
@@ -678,7 +699,14 @@ function renderModal() {
     const languages = ['English','العربية','Español','Français','日本語','Türkçe'];
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>لغة المجتمع</span><button class="sheet-close" data-action="close-modal">×</button></div><p class="sheet-subtitle">أختر لغة المجتمع المفضلة لديك.</p><div class="language-list">${languages.map(lang=>`<button class="language-option ${state.language===lang?'active':''}" data-action="select-language" data-language="${lang}">${state.language===lang?'<span class="check">✓</span>':'<span style="width:24px"></span>'}<span>${lang}</span><span class="lang-people">${icon('users')}</span>${lang==='English'?icon('globe'):''}</button>`).join('')}</div></section></div>`;
   } else if (type === 'accounts') {
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet account-sheet" data-stop><div class="sheet-handle" style="background:rgba(255,255,255,.75)"></div><div class="sheet-title"><span>حساباتك</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="account-card"><div class="account-row">${avatar('avatar-mazn.webp','Mazn','avatar')}<div class="account-meta"><strong>Mazn</strong><small>@Mi1</small></div><span class="account-select">${icon('checkCircle')}</span></div><div class="account-row">${avatar('character-eren.webp','Ian','avatar')}<div class="account-meta"><strong>Ian</strong><small>@s_ed</small></div><span style="color:#888">♲</span></div></div><button class="account-add" data-action="auth-page" data-mode="login">تسجيل الدخول/تسجيل جديد　＋</button><div style="text-align:center;opacity:.35;margin-top:45px;font-weight:900">D.I. ANIMEISTA</div></section></div>`;
+    const account = state.authUser;
+    const accountRows = account
+      ? `<div class="account-row">${avatar(account.photoURL||'avatar-mazn.webp',account.displayName||account.email||'حسابك','avatar')}<div class="account-meta"><strong>${esc(account.displayName||account.email||'حسابك')}</strong><small>${esc(account.email||'')}</small></div><span class="account-select">${icon('checkCircle')}</span></div>`
+      : `<div class="account-row">${avatar('avatar-mazn.webp','Mazn','avatar')}<div class="account-meta"><strong>Mazn</strong><small>@Mi1</small></div><span class="account-select">${icon('checkCircle')}</span></div><div class="account-row">${avatar('character-eren.webp','Ian','avatar')}<div class="account-meta"><strong>Ian</strong><small>@s_ed</small></div><span style="color:#888">♲</span></div>`;
+    const accountAction = account
+      ? `<button class="account-add" data-action="auth-sign-out">تسجيل الخروج</button>`
+      : `<button class="account-add" data-action="auth-page" data-mode="login">تسجيل الدخول/تسجيل جديد　＋</button>`;
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet account-sheet" data-stop><div class="sheet-handle" style="background:rgba(255,255,255,.75)"></div><div class="sheet-title"><span>حساباتك</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="account-card">${accountRows}</div>${accountAction}<div style="text-align:center;opacity:.35;margin-top:45px;font-weight:900">D.I. ANIMEISTA</div></section></div>`;
   } else if (type === 'بحث') {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>بحث</span><button class="sheet-close" data-action="close-modal">×</button></div><label class="member-search">${icon('search')}<input data-bind="global-search" placeholder="ابحث عن أنمي، شخصيات، مقالات أو أعضاء..."></label><div class="more-list" style="padding:4px 0">${[['الأنمي','stack'],['المقالات','review'],['الشخصيات','user'],['الأشخاص','users']].map(([label,ico])=>`<button class="more-list-item" data-action="more-item" data-title="${label}">${icon(ico)}<span>${label}</span>${icon('chevron','chevron')}</button>`).join('')}</div></section></div>`;
   } else if (type === 'الإشعارات') {
@@ -839,6 +867,27 @@ function openGroupMembers() {
   state.modal = null;
   state.page = 'group-members';
   render(true);
+}
+async function finishFirebaseAuthentication(operation, successMessage) {
+  try {
+    const credential = await operation;
+    state.authUser = credential?.user || null;
+    state.authIdentifier = state.authUser?.email || state.authIdentifier;
+    state.authPassword = '';
+    state.page = 'home';
+    state.modal = null;
+    render(true);
+    toast(successMessage);
+  } catch (error) {
+    toast(firebaseAuthErrorMessage(error));
+  }
+}
+function sendPasswordResetForCurrentEmail() {
+  const email = String(state.authIdentifier || '').trim();
+  if (!email.includes('@')) return toast('أدخل بريدك الإلكتروني في الحقل أولاً.');
+  sendPasswordReset(email)
+    .then(() => toast('تم إرسال رابط استعادة كلمة المرور إلى بريدك.'))
+    .catch((error) => toast(firebaseAuthErrorMessage(error)));
 }
 
 function handleAction(action, button) {
@@ -1072,8 +1121,18 @@ function handleAction(action, button) {
       button.setAttribute('aria-label',state.authPasswordVisible?'إخفاء كلمة المرور':'إظهار كلمة المرور');
       break;
     }
-    case 'auth-forgot': toast('خدمة استعادة كلمة المرور غير مفعّلة في هذه النسخة'); break;
-    case 'auth-provider': toast(`تسجيل الدخول عبر ${button.dataset.provider==='apple'?'أبل':'جوجل'} غير مفعّل في هذه النسخة`); break;
+    case 'auth-forgot': sendPasswordResetForCurrentEmail(); break;
+    case 'auth-provider':
+      void finishFirebaseAuthentication(
+        signInWithProvider(button.dataset.provider),
+        `تم تسجيل الدخول باستخدام ${button.dataset.provider==='apple'?'أبل':'جوجل'}`
+      );
+      break;
+    case 'auth-sign-out':
+      signOutCurrentUser()
+        .then(()=>{state.authUser=null;state.modal=null;render(true);toast('تم تسجيل الخروج');})
+        .catch((error)=>toast(firebaseAuthErrorMessage(error)));
+      break;
     case 'toggle-like':
     case 'like-post': toggleLike(id); break;
     case 'like-reel': toggleLike('reel-1'); break;
@@ -1197,7 +1256,13 @@ document.addEventListener('submit', (event) => {
     const password = String(data.get('password') || '');
     const displayName = String(data.get('displayName') || '').trim();
     if (!identifier || !password || (state.authMode === 'register' && !displayName)) return toast('أكمل الحقول المطلوبة أولاً');
-    toast(state.authMode === 'register' ? 'واجهة التسجيل جاهزة، لكن خدمة إنشاء الحساب غير مفعّلة بعد' : 'تم استلام بيانات الدخول، لكن خدمة المصادقة غير موصولة بعد');
+    const operation = state.authMode === 'register'
+      ? createEmailAccount(identifier,password,displayName)
+      : signInWithEmail(identifier,password);
+    void finishFirebaseAuthentication(
+      operation,
+      state.authMode === 'register' ? 'تم إنشاء الحساب وتسجيل الدخول بنجاح' : 'تم تسجيل الدخول بنجاح'
+    );
   } else if (form.dataset.form === 'create-group') {
     const data = new FormData(form);
     const name = String(data.get('groupName') || '').trim();
@@ -1250,4 +1315,9 @@ document.addEventListener('submit', (event) => {
   }
 });
 
+onAuthStateChanged(auth,(user)=>{
+  const changed=state.authUser?.uid!==user?.uid;
+  state.authUser=user;
+  if(changed&&['more','profile-detail'].includes(state.page)) render(false);
+});
 render(true);
