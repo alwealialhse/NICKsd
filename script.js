@@ -29,6 +29,11 @@ const state = {
   currentGroupData: null,
   currentGroupMessages: [],
   groupMemberQuery: '',
+  authMode: 'login',
+  authIdentifier: '',
+  authPassword: '',
+  authName: '',
+  authPasswordVisible: false,
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
@@ -254,7 +259,7 @@ const categories = [
 
 function renderNav() {
   const nav = document.getElementById('app-nav');
-  const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members'].includes(state.page);
+  const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth'].includes(state.page);
   nav.classList.toggle('hidden', hidden);
   const active = state.page === 'community' ? 'community' : state.page === 'chats' || state.page === 'chatroom' || state.page === 'grouproom' || state.page === 'group-members' ? 'chats' : state.page === 'reels' ? 'reels' : state.page === 'more' || state.page === 'profile-detail' ? 'more' : 'home';
   const items = [
@@ -580,6 +585,7 @@ const pageRenderers = {
   chatroom: chatroomPage,
   grouproom: groupRoomPage,
   'group-members': groupMembersPage,
+  auth: authPage,
   rules: rulesPage
 };
 function render(resetScroll = true) {
@@ -657,6 +663,11 @@ function toast(message) {
 function rulesPage() {
   return `<div class="rules-page"><header class="rules-header"><span>الشروط</span><button data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button></header><div class="rules-hero"><div class="shield-big">⬟</div><h1>شروط وقوانين المحادثات</h1></div><section class="rules-section"><h2>1. شروط الاستخدام</h2><p>• التفاعل باحترام مع الآخرين والحفاظ على جو إيجابي.</p><p>• يمنع استخدام النقاشات ذات الطابع السياسي أو الديني أو الطائفي أو العرقي إذا كان من شأنها إثارة النزاعات أو التفرقة أو الإخلال بالسلم المجتمعي. يُسمح بالحوار بين أصحاب الخلفيات الفكرية المتقاربة ما دام يتم في إطار الاحترام والتفاهم المتبادل، بعيدًا عن التحزّب أو الاستفزاز أو الإساءة. تُتخذ الإجراءات المناسبة تجاه أي مخالفة تسبب توترًا أو إساءة أو انقسامًا بين المستخدمين، والتي قد تصل إلى الحظر النهائي بدون سابق إنذار.</p><p>• يُحظر استخدام اسم أو وصف مسيء أو محتوى يخالف قوانين المجتمع.</p><h2>2. الخصوصية واحترام الأعضاء</h2><p>• لا تشارك المعلومات الشخصية لأي عضو دون إذنه.</p><p>• حافظ على لغة ودودة وممتعة للجميع.</p></section><div class="rules-actions"><button class="close-rules" data-action="profile-back">إغلاق</button><button class="support-rules" data-action="toast" data-message="تم فتح مركز الدعم والمساعدة">الدعم والمساعدة</button></div></div>`;
 }
+function authPage() {
+  const registering = state.authMode === 'register';
+  const passwordType = state.authPasswordVisible ? 'text' : 'password';
+  return `<div class="auth-page ${registering?'is-registering':''}"><button type="button" class="auth-back" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt="Animeista"><section class="auth-content"><header class="auth-heading"><h1>${registering?'تسجيل جديد':'تسجيل الدخول'}</h1><p>${registering?'أنشئ حسابك للانضمام إلى أنميستا':'قم بتسجيل الدخول للمتابعة'}</p></header><form class="auth-form" data-form="auth">${registering?`<label class="auth-field"><input name="displayName" data-bind="auth-name" value="${esc(state.authName)}" placeholder="الاسم" autocomplete="name" required></label>`:''}<label class="auth-field"><input name="identifier" data-bind="auth-identifier" value="${esc(state.authIdentifier)}" placeholder="${registering?'البريد الإلكتروني':'اسم المستخدم أو البريد الإلكتروني'}" autocomplete="${registering?'email':'username'}" ${registering?'type="email"':'type="text"'} required></label><div class="auth-password-field"><input id="auth-password" name="password" data-bind="auth-password" value="${esc(state.authPassword)}" type="${passwordType}" placeholder="كلمة المرور" autocomplete="${registering?'new-password':'current-password'}" required><button type="button" class="auth-password-toggle" data-action="auth-toggle-password" aria-label="${state.authPasswordVisible?'إخفاء كلمة المرور':'إظهار كلمة المرور'}" aria-pressed="${state.authPasswordVisible}">${icon('eye')}</button></div>${!registering?'<button type="button" class="auth-forgot" data-action="auth-forgot">نسيت كلمة المرور؟</button>':''}<button type="submit" class="auth-submit">${registering?'تسجيل جديد':'تسجيل الدخول'}</button></form><div class="auth-divider"><i></i><span>أو تسجيل عن طريق</span><i></i></div><div class="auth-providers"><button type="button" class="auth-provider auth-google" data-action="auth-provider" data-provider="google"><svg class="auth-provider-icon google-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.5 9.5 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.9 6.1-15Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.4-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.8 1.9-5.2 0-9.6-3.5-11.2-8.2H5.9v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.8 27.7c-.4-1.2-.7-2.4-.7-3.7s.2-2.5.7-3.7v-5.2H5.9C4.5 17.7 3.7 20.7 3.7 24s.8 6.3 2.2 8.9l6.9-5.2Z"/><path fill="#EA4335" d="M24 12.1c3 0 5.6 1 7.7 3l5.8-5.8C34.1 6.1 29.5 4 24 4 16 4 9.2 8.5 5.9 15.1l6.9 5.2c1.6-4.7 6-8.2 11.2-8.2Z"/></svg><span>متابعة بحساب جوجل</span></button><button type="button" class="auth-provider auth-apple" data-action="auth-provider" data-provider="apple"><svg class="auth-provider-icon apple-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.365 1.43c0 1.14-.41 2.25-1.18 3.06-.79.89-2.11 1.57-3.3 1.48-.15-1.08.48-2.24 1.2-2.99.8-.84 2.16-1.48 3.28-1.55ZM20.99 17.01c-.58 1.3-.86 1.88-1.6 3.02-1.04 1.6-2.51 3.6-4.34 3.61-1.62.02-2.03-1.05-4.22-1.03-2.19.01-2.65 1.04-4.27 1.02-1.83-.02-3.22-1.82-4.26-3.42-2.93-4.51-3.24-9.8-1.42-12.6C2.19 5.63 4.52 4.5 6.57 4.5c2.08 0 3.38 1.03 5.1 1.03 1.66 0 2.67-1.03 5.06-1.03 1.81 0 3.74.99 5.11 2.69-4.49 2.46-3.77 8.87-.85 9.82Z"/></svg><span>متابعة بحساب أبل</span></button></div><p class="auth-switch"><span>${registering?'لديك حساب بالفعل؟':'ليس لديك حساب؟'}</span><button type="button" data-action="auth-toggle-mode">${registering?'تسجيل الدخول':'تسجيل جديد'}</button></p></section></div>`;
+}
 
 function renderModal() {
   const root = document.getElementById('modal-root');
@@ -667,7 +678,7 @@ function renderModal() {
     const languages = ['English','العربية','Español','Français','日本語','Türkçe'];
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>لغة المجتمع</span><button class="sheet-close" data-action="close-modal">×</button></div><p class="sheet-subtitle">أختر لغة المجتمع المفضلة لديك.</p><div class="language-list">${languages.map(lang=>`<button class="language-option ${state.language===lang?'active':''}" data-action="select-language" data-language="${lang}">${state.language===lang?'<span class="check">✓</span>':'<span style="width:24px"></span>'}<span>${lang}</span><span class="lang-people">${icon('users')}</span>${lang==='English'?icon('globe'):''}</button>`).join('')}</div></section></div>`;
   } else if (type === 'accounts') {
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet account-sheet" data-stop><div class="sheet-handle" style="background:rgba(255,255,255,.75)"></div><div class="sheet-title"><span>حساباتك</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="account-card"><div class="account-row">${avatar('avatar-mazn.webp','Mazn','avatar')}<div class="account-meta"><strong>Mazn</strong><small>@Mi1</small></div><span class="account-select">${icon('checkCircle')}</span></div><div class="account-row">${avatar('character-eren.webp','Ian','avatar')}<div class="account-meta"><strong>Ian</strong><small>@s_ed</small></div><span style="color:#888">♲</span></div></div><button class="account-add" data-action="toast" data-message="تسجيل الدخول أو إنشاء حساب جديد">تسجيل الدخول/تسجيل جديد　＋</button><div style="text-align:center;opacity:.35;margin-top:45px;font-weight:900">D.I. ANIMEISTA</div></section></div>`;
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet account-sheet" data-stop><div class="sheet-handle" style="background:rgba(255,255,255,.75)"></div><div class="sheet-title"><span>حساباتك</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="account-card"><div class="account-row">${avatar('avatar-mazn.webp','Mazn','avatar')}<div class="account-meta"><strong>Mazn</strong><small>@Mi1</small></div><span class="account-select">${icon('checkCircle')}</span></div><div class="account-row">${avatar('character-eren.webp','Ian','avatar')}<div class="account-meta"><strong>Ian</strong><small>@s_ed</small></div><span style="color:#888">♲</span></div></div><button class="account-add" data-action="auth-page" data-mode="login">تسجيل الدخول/تسجيل جديد　＋</button><div style="text-align:center;opacity:.35;margin-top:45px;font-weight:900">D.I. ANIMEISTA</div></section></div>`;
   } else if (type === 'بحث') {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>بحث</span><button class="sheet-close" data-action="close-modal">×</button></div><label class="member-search">${icon('search')}<input data-bind="global-search" placeholder="ابحث عن أنمي، شخصيات، مقالات أو أعضاء..."></label><div class="more-list" style="padding:4px 0">${[['الأنمي','stack'],['المقالات','review'],['الشخصيات','user'],['الأشخاص','users']].map(([label,ico])=>`<button class="more-list-item" data-action="more-item" data-title="${label}">${icon(ico)}<span>${label}</span>${icon('chevron','chevron')}</button>`).join('')}</div></section></div>`;
   } else if (type === 'الإشعارات') {
@@ -1040,6 +1051,29 @@ function handleAction(action, button) {
     case 'language': state.modal?.type === 'language' ? closeModal() : setModal('language'); break;
     case 'select-language': state.language=button.dataset.language; closeModal(); toast(`تم اختيار اللغة: ${state.language}`); break;
     case 'open-accounts': setModal('accounts'); break;
+    case 'auth-page':
+      state.returnPage=state.page;
+      state.page='auth';
+      state.authMode=button.dataset.mode==='register'?'register':'login';
+      state.authPasswordVisible=false;
+      state.modal=null;
+      render(true);
+      break;
+    case 'auth-toggle-mode':
+      state.authMode=state.authMode==='register'?'login':'register';
+      state.authPasswordVisible=false;
+      render(true);
+      break;
+    case 'auth-toggle-password': {
+      state.authPasswordVisible=!state.authPasswordVisible;
+      const password=document.getElementById('auth-password');
+      if(password) password.type=state.authPasswordVisible?'text':'password';
+      button.setAttribute('aria-pressed',String(state.authPasswordVisible));
+      button.setAttribute('aria-label',state.authPasswordVisible?'إخفاء كلمة المرور':'إظهار كلمة المرور');
+      break;
+    }
+    case 'auth-forgot': toast('خدمة استعادة كلمة المرور غير مفعّلة في هذه النسخة'); break;
+    case 'auth-provider': toast(`تسجيل الدخول عبر ${button.dataset.provider==='apple'?'أبل':'جوجل'} غير مفعّل في هذه النسخة`); break;
     case 'toggle-like':
     case 'like-post': toggleLike(id); break;
     case 'like-reel': toggleLike('reel-1'); break;
@@ -1096,6 +1130,9 @@ document.addEventListener('click', (event) => {
 });
 document.addEventListener('input', (event) => {
   const target = event.target;
+  if (target.dataset.bind === 'auth-name') state.authName = target.value;
+  if (target.dataset.bind === 'auth-identifier') state.authIdentifier = target.value;
+  if (target.dataset.bind === 'auth-password') state.authPassword = target.value;
   if (target.classList?.contains('chat-message-input')) {
     state.chatDraft = target.value;
     target.closest('.chat-compose')?.classList.toggle('has-draft',Boolean(state.chatDraft.trim()));
@@ -1154,7 +1191,14 @@ document.addEventListener('submit', (event) => {
   const form = event.target;
   if (!form.dataset.form) return;
   event.preventDefault();
-  if (form.dataset.form === 'create-group') {
+  if (form.dataset.form === 'auth') {
+    const data = new FormData(form);
+    const identifier = String(data.get('identifier') || '').trim();
+    const password = String(data.get('password') || '');
+    const displayName = String(data.get('displayName') || '').trim();
+    if (!identifier || !password || (state.authMode === 'register' && !displayName)) return toast('أكمل الحقول المطلوبة أولاً');
+    toast(state.authMode === 'register' ? 'واجهة التسجيل جاهزة، لكن خدمة إنشاء الحساب غير مفعّلة بعد' : 'تم استلام بيانات الدخول، لكن خدمة المصادقة غير موصولة بعد');
+  } else if (form.dataset.form === 'create-group') {
     const data = new FormData(form);
     const name = String(data.get('groupName') || '').trim();
     if (!name) return toast('اكتب اسم المجموعة أولاً');
