@@ -1,12 +1,28 @@
 /* Animeista — interactive reconstruction from the supplied mobile screenshots. */
 import {
   auth,
+  callFirebaseFunction,
+  disableFirebaseMessaging,
+  enableFirebaseMessaging,
   firebaseAuthErrorMessage,
+  getCurrentUserRole,
+  listenForFirebaseMessages,
   onAuthStateChanged,
   signOutCurrentUser,
   signInWithProvider,
   updateCurrentUserProfile
 } from './firebase.js';
+import { adminPageMarkup, mountAdminPanel } from './admin.js';
+import {
+  createCommunityPost,
+  createPostComment,
+  loadCommunityData,
+  loadPostComments,
+  loadPublicCatalog,
+  submitContentReport,
+  toggleCloudFollow,
+  toggleCloudPostLike
+} from './social-data.js';
 
 const ASSET = (name) => {
   const value = String(name || '');
@@ -38,7 +54,7 @@ const state = {
   libraryFilter: 'watching',
   coins: 100,
   profileBio: '',
-  appSettings: { notifications: true, privateProfile: false, compactMotion: false, lightMode: false },
+  appSettings: { notifications: false, privateProfile: false, compactMotion: false, lightMode: false },
   returnPage: 'more',
   communityTab: 'trending',
   chatsTab: 'directory',
@@ -63,6 +79,9 @@ const state = {
   groupMemberQuery: '',
   inviteQuery: '',
   authUser: null,
+  userRole: 'guest',
+  roleReady: false,
+  ownerClaimNotice: '',
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
@@ -75,6 +94,15 @@ const state = {
   toastTimer: null,
   customGroups: [],
   userPosts: [],
+  cloudPosts: [],
+  cloudPostsLoaded: false,
+  cloudPostsLoading: false,
+  remoteCatalog: { anime: [], seasons: [], news: [], events: [], groups: [] },
+  remoteCatalogLoaded: false,
+  remoteCatalogLoading: false,
+  cloudCommentsLoaded: new Set(),
+  cloudCommentsLoading: new Set(),
+  followedUids: new Set(),
   comments: {},
   reactionByPost: {},
   chatHistory: {}
@@ -116,6 +144,10 @@ function restoreUserData(uid) {
     if (Number.isFinite(data.coins)) state.coins = Math.max(0, data.coins);
     if (typeof data.profileBio === 'string') state.profileBio = data.profileBio;
     if (data.appSettings && typeof data.appSettings === 'object') state.appSettings = { ...state.appSettings, ...data.appSettings };
+    if (state.appSettings.notifications) {
+      try { if (!localStorage.getItem('animeira-fcm-token')) state.appSettings.notifications = false; }
+      catch { state.appSettings.notifications = false; }
+    }
     if (Array.isArray(data.chatMuted)) state.chatMuted = new Set(data.chatMuted);
     if (Array.isArray(data.chatBlocked)) state.chatBlocked = new Set(data.chatBlocked);
     if (typeof data.chatBackground === 'string') state.chatBackground = data.chatBackground;
@@ -136,6 +168,15 @@ function resetUserData() {
   state.following = new Set();
   state.followed = new Set();
   state.userPosts = [];
+  state.cloudPosts = [];
+  state.cloudPostsLoaded = false;
+  state.cloudPostsLoading = false;
+  state.remoteCatalog = { anime: [], seasons: [], news: [], events: [], groups: [] };
+  state.remoteCatalogLoaded = false;
+  state.remoteCatalogLoading = false;
+  state.cloudCommentsLoaded = new Set();
+  state.cloudCommentsLoading = new Set();
+  state.followedUids = new Set();
   state.customGroups = [];
   state.favoriteItems = [];
   state.library = { anime: [], manga: [] };
@@ -150,7 +191,7 @@ function resetUserData() {
   state.purchasedItems = new Set();
   state.coins = 100;
   state.profileBio = '';
-  state.appSettings = { notifications: true, privateProfile: false, compactMotion: false, lightMode: false };
+  state.appSettings = { notifications: false, privateProfile: false, compactMotion: false, lightMode: false };
   state.language = 'English';
   state.chatMuted = new Set();
   state.chatBlocked = new Set();
@@ -428,7 +469,7 @@ const categories = [
 function renderNav() {
   const nav = document.getElementById('app-nav');
   const accountAvatar = state.authUser?.photoURL || 'avatar-mazn.webp';
-  const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section'].includes(state.page);
+  const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section', 'admin'].includes(state.page);
   nav.classList.toggle('hidden', hidden || !state.authUser);
   const active = state.page === 'community' ? 'community' : state.page === 'chats' || state.page === 'chatroom' || state.page === 'grouproom' || state.page === 'group-members' ? 'chats' : state.page === 'reels' ? 'reels' : state.page === 'more' || state.page === 'profile-detail' ? 'more' : 'home';
   const items = [
@@ -446,11 +487,21 @@ function homePage() {
   const homeGroups = [groups[1], groups[0], groups[2]];
   const groupHTML = homeGroups.map(group => `<button class="activity-card" data-action="open-group" data-index="${groups.indexOf(group)}"><img src="${ASSET(group.homeImg || group.img)}" alt="${esc(group.name)}" loading="lazy"></button>`).join('');
   const animeItems = getCatalogItems('anime');
-  const animeId = poster => animeItems.find(item=>item.title===poster.title)?.id || animeItems[0]?.id || '';
-  const seasonHTML = posters.map(poster => `<button class="poster-card" data-action="item-detail" data-type="anime" data-id="${animeId(poster)}"><div class="poster-image"><img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy"><span class="rating">${poster.rating} ⭐</span></div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${poster.type}</b> · ${poster.year}</div></button>`).join('');
-  const animeList = state.homeAnimeFilter === 'قادم' ? [posters[0], posters[1]] : state.homeAnimeFilter === 'مستمر' ? [topAnime[1], topAnime[0]] : topAnime;
-  const bestHTML = animeList.map(poster => `<button class="poster-card" data-action="item-detail" data-type="anime" data-id="${animeId(poster)}"><div class="poster-image"><img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy"><span class="rating">${poster.rating} ⭐</span></div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${poster.type}</b> · ${poster.year}</div></button>`).join('');
+  const animeId = poster => animeItems.find(item=>item.title===poster.title)?.id || poster.id || animeItems[0]?.id || '';
+  const seasonPosters = state.remoteCatalog.anime.length ? animeItems.slice(0, 3) : posters;
+  const seasonHTML = seasonPosters.map(poster => `<button class="poster-card" data-action="item-detail" data-type="anime" data-id="${esc(animeId(poster))}"><div class="poster-image"><img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy"><span class="rating">${poster.rating ?? '—'} ⭐</span></div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${esc(poster.type || 'أنمي')}</b> · ${esc(poster.year || '')}</div></button>`).join('');
+  const managedSeasonShelf = renderManagedSeasonShelf();
+  const remoteFilter = state.homeAnimeFilter === 'قادم' ? 'upcoming' : state.homeAnimeFilter === 'مستمر' ? 'ongoing' : '';
+  const animeList = state.remoteCatalog.anime.length
+    ? remoteFilter ? animeItems.filter(item => item.airingStatus === remoteFilter) : animeItems
+    : state.homeAnimeFilter === 'قادم' ? [posters[0], posters[1]] : state.homeAnimeFilter === 'مستمر' ? [topAnime[1], topAnime[0]] : topAnime;
+  const bestHTML = animeList.map(poster => `<button class="poster-card" data-action="item-detail" data-type="anime" data-id="${esc(animeId(poster))}"><div class="poster-image"><img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy"><span class="rating">${poster.rating ?? '—'} ⭐</span></div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${esc(poster.type || 'أنمي')}</b> · ${esc(poster.year || '')}</div></button>`).join('');
   const charactersHTML = characters.map((char,index) => `<button class="character-card" data-action="item-detail" data-type="character" data-id="character-${index}"><div class="character-photo"><img src="${ASSET(char.img)}" alt="${esc(char.title)}" loading="lazy"><span class="character-likes">${char.likes} <span style="color:#fa5b5e">♥</span></span></div><div class="character-name">${esc(char.title)}</div></button>`).join('');
+  const latestNews = state.remoteCatalog.news[0];
+  const featuredNewsMarkup = latestNews
+    ? `<button class="featured-news" data-action="item-detail" data-type="article" data-id="${esc(latestNews.id)}"><img src="${ASSET(latestNews.imageUrl || 'achievement.webp')}" alt="${esc(latestNews.title)}"></button>`
+    : `<button class="featured-news" data-action="open-article" data-id="haikyuu-film"><img src="${ASSET('haikyuu.webp')}" alt="Haikyuu VS الإعلان عن ملصق ترويجي لفيلم The Little Giant"></button>`;
+  const latestEvent = getManagedEvents()[0];
   return `<div class="home-page">
     <header class="home-top">
       <button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button>
@@ -464,13 +515,14 @@ function homePage() {
     <div class="activity-row">${groupHTML}</div>
     <hr class="section-divider">
     ${header('أخبار مميزة')}
-    <button class="featured-news" data-action="open-article" data-id="haikyuu-film"><img src="${ASSET('haikyuu.webp')}" alt="Haikyuu VS الإعلان عن ملصق ترويجي لفيلم The Little Giant"></button>
+    ${featuredNewsMarkup}
     <hr class="section-divider">
     ${header('أحدث الفعاليات النشطة')}
-    <button class="event-card" data-action="open-event"><img src="${ASSET('event-mensetsu.webp')}" alt="فعالية مقصلة أنميستا"></button>
+    <button class="event-card" data-action="open-event"><img src="${ASSET(latestEvent?.image || 'event-mensetsu.webp')}" alt="${esc(latestEvent?.title || 'فعالية أنميستا')}"></button>
     <hr class="section-divider">
     <div class="section-heading"><h2>خريف 2026 🍁</h2><button class="more-link" data-action="more-item" data-title="الأنمي">المزيد</button></div>
     <div class="horizontal-scroll">${seasonHTML}</div>
+    ${managedSeasonShelf}
     <hr class="section-divider">
     <div class="section-heading"><h2>أفضل الأنميات</h2><div class="segment-control">${['الكل','مستمر','قادم'].map(filter => `<button class="${state.homeAnimeFilter === filter ? 'active' : ''}" data-action="home-filter" data-filter="${filter}">${filter}</button>`).join('')}</div><button class="more-link" data-action="more-item" data-title="الأنمي">المزيد</button></div>
     <div class="horizontal-scroll">${bestHTML}</div>
@@ -495,8 +547,10 @@ function communityTabs() {
 }
 function renderPost(post) {
   const liked = state.liked.has(post.id);
-  const following = state.followed.has(post.name);
-  const followControl = post.followingIcon ? `<button class="follow-inline icon-only" data-action="follow" data-user="${esc(post.name)}" aria-label="حالة المتابعة">${icon('following')}</button>` : `<button class="follow-inline" data-action="follow" data-user="${esc(post.name)}">${following ? 'متابَع' : 'متابعة'}</button>`;
+  const following = state.followed.has(post.name) || Boolean(post.ownerUid && (state.followedUids.has(post.ownerUid) || state.followed.has(post.ownerUid)));
+  const ownPost = Boolean(post.ownerUid && post.ownerUid === state.authUser?.uid);
+  const followData = `data-action="follow" data-user="${esc(post.name)}" data-uid="${esc(post.ownerUid || '')}"`;
+  const followControl = ownPost ? '' : post.followingIcon ? `<button class="follow-inline icon-only" ${followData} aria-label="حالة المتابعة">${icon('following')}</button>` : `<button class="follow-inline" ${followData}>${following ? 'متابَع' : 'متابعة'}</button>`;
   const head = `<div class="post-head"><button data-action="public-profile" data-user="${esc(post.name)}">${avatar(post.avatar, post.name, 'avatar')}</button><div class="post-user"><div class="post-name-line"><span>${esc(post.name)}</span>${post.verified ? '<span style="color:#ef263f">✿</span>' : ''}${followControl}<span class="post-time">• ${esc(post.time)}</span></div><div class="post-handle" dir="ltr">${esc(post.handle)}</div></div><button class="post-more" data-action="post-menu" data-id="${esc(post.id)}">•••</button></div>`;
   let body = `<p class="post-copy ${post.green ? 'green-copy' : ''} ${post.red ? 'red-copy' : ''}">${esc(post.text).replace(/#([\wء-ي]+)/g, '<a>#$1</a>').replace(/\n/g, '<br>')}</p>`;
   if (post.gallery) {
@@ -505,7 +559,8 @@ function renderPost(post) {
     body += `<button class="post-media ${post.mediaKind === 'video' ? 'video-media' : 'square-media'}" data-action="${post.mediaKind === 'video' ? 'play-reel' : 'open-article'}"><img src="${ASSET(post.media)}" alt="مرفق المنشور" loading="lazy">${post.mediaKind === 'video' && !post.embeddedPlay ? `<span class="play-button">${icon('play')}</span>` : ''}</button>`;
   }
   const selectedReaction=state.reactionByPost[post.id];
-  const reactions = `<div class="post-engagement"><span>${post.likes + (liked ? 1 : 0)}</span><span class="reaction-stack">${selectedReaction?`<span>${esc(selectedReaction)}</span>`:''}<span>❤️</span><span>👍</span></span></div>`;
+  const visibleLikes = post.cloud ? (Number(post.likes) || 0) : post.likes + (liked ? 1 : 0);
+  const reactions = `<div class="post-engagement"><span>${visibleLikes}</span><span class="reaction-stack">${selectedReaction?`<span>${esc(selectedReaction)}</span>`:''}<span>❤️</span><span>👍</span></span></div>`;
   const actionRow = `<div class="post-actions"><button class="post-action ${liked ? 'liked' : ''}" data-action="like-post" data-id="${esc(post.id)}" aria-label="إعجاب">${icon('like')}</button><button class="post-action" data-action="comments" data-id="${esc(post.id)}">${post.comments ? `<span>${post.comments}</span>` : ''}${icon('comment')}</button><button class="post-action" data-action="react" data-id="${esc(post.id)}">${icon('spark')}</button></div>`;
   const tray = state.showReactionFor === post.id ? `<div class="reaction-tray">${['😡','😢','😎','😮','😂','🥰','❤️','👍'].map(emoji => `<button data-action="choose-reaction" data-id="${post.id}" data-emoji="${emoji}">${emoji}</button>`).join('')}</div>` : '';
   return `<article class="feed-post" data-post="${esc(post.id)}">${head}${body}${reactions}${tray}${actionRow}</article>`;
@@ -514,7 +569,18 @@ function communityContent() {
   if (state.communityTab === 'medal') return emptyState('لا توجد منشورات');
   const hashtags = state.communityTab === 'trending' ? `<div class="hashtag-strip"><button>#</button><button>#أرشيف</button><button>#Nostalgia</button><button>#yumership</button><button>#تصميمي_أكيد</button></div>` : '';
   const ownedPosts=['trending','posting','following'].includes(state.communityTab)?state.userPosts:[];
-  const posts = [...ownedPosts,...(communityPosts[state.communityTab] || communityPosts.trending)].filter(post=>!state.hiddenPosts.has(post.id));
+  const remotePosts = state.communityTab === 'following'
+    ? state.cloudPosts.filter(post => state.followedUids.has(post.ownerUid) || post.ownerUid === state.authUser?.uid)
+    : state.cloudPosts;
+  const seenPosts = new Set();
+  const posts = [...ownedPosts, ...remotePosts, ...(communityPosts[state.communityTab] || communityPosts.trending)]
+    .filter(post => {
+      const id = String(post.id || '');
+      if (!id || seenPosts.has(id) || state.hiddenPosts.has(id)) return false;
+      if (post.cloud && state.cloudPostsLoaded && !state.cloudPosts.some(remotePost => remotePost.id === id)) return false;
+      seenPosts.add(id);
+      return true;
+    });
   return `${hashtags}${posts.length?posts.map(renderPost).join(''):emptyState('لا توجد منشورات في هذا القسم حاليًا.')}`;
 }
 function communityPage() {
@@ -537,7 +603,7 @@ function chatsPage() {
   let content = '';
   if (state.chatsTab === 'directory') {
     const groupTerm=normalizeSearchText(state.groupQuery);
-    const filtered = [...groups, ...state.customGroups].filter(group => normalizeSearchText(`${group.name} ${group.title}`).includes(groupTerm));
+    const filtered = getManagedGroups().filter(group => normalizeSearchText(`${group.name} ${group.title}`).includes(groupTerm));
     content = `<div class="chat-top-tools"><label class="chat-search">${icon('search')}<input type="search" data-bind="group-search" value="${esc(state.groupQuery)}" placeholder="بحث عن مجموعة..." aria-label="بحث عن مجموعة" autocomplete="off" enterkeyhint="search"></label><button class="globe-pill" data-action="language" aria-label="اللغة">${icon('chevronDown')}${icon('globe')}</button></div><div class="group-list">${filtered.length ? filtered.map((group, index) => groupCard(group, index)).join('') : `<div class="empty-state"><p>لا توجد مجموعات مطابقة</p></div>`}</div>`;
   } else if (state.chatsTab === 'conversations') content = conversationsList();
   else content = groupChatsList();
@@ -556,6 +622,9 @@ function morePage() {
   const accountName = currentAccountName();
   const accountHandle = currentAccountHandle();
   const accountAvatar = currentAccountAvatar();
+  const ownerSetupCard = state.authUser?.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL && state.userRole === 'member'
+    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimNotice || 'تعذر التحقق من صلاحية المالك بعد. تأكد من تسجيل الدخول بحساب Google الموثق ثم أعد المحاولة.')}</p><button data-action="retry-owner-claim">إعادة المحاولة عبر Firebase</button></div>`
+    : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
     <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="more-account-handle" dir="ltr">${esc(accountHandle)}</div><div class="account-badges"><span class="crown-badge">♛</span><span class="coin-badge">٠ ${icon('spark')}</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button data-action="open-accounts" aria-label="تبديل الحساب">${icon('refresh')}</button><button data-action="open-accounts" aria-label="الحسابات">🏛</button></div></section>
@@ -570,6 +639,8 @@ function morePage() {
     ${header('مجتمعي')}${listItems('مجتمعي')}
     <hr class="section-divider">
     ${header('التطبيق')}${listItems('التطبيق')}
+    ${['moderator','admin','owner'].includes(state.userRole) ? `<button class="admin-entry-card" data-action="open-admin"><span class="admin-entry-icon">${icon('shieldCheck')}</span><span><strong>لوحة الإدارة</strong><small>الأقسام والإشراف وإدارة النظام</small></span>${icon('chevron','chevron')}</button>` : ''}
+    ${ownerSetupCard}
     <button class="premium-banner" data-action="more-item" data-title="اشتراك بريميوم"><span><strong>اشتراك بريميوم</strong><small>استمتع بامتيازات إضافية قريبًا.</small></span><span class="premium-crown">👑</span></button>
   </div>`;
 }
@@ -786,7 +857,8 @@ const pageRenderers = {
   'auth-loading': authLoadingPage,
   auth: authPage,
   rules: rulesPage,
-  section: sectionPage
+  section: sectionPage,
+  admin: () => adminPageMarkup(state.userRole)
 };
 function render(resetScroll = true) {
   const screen = document.getElementById('screen');
@@ -810,8 +882,45 @@ function render(resetScroll = true) {
   }
   renderNav();
   renderModal();
+  if (state.page === 'admin') void mountAdminPanel(state.userRole);
+  if (state.page === 'community' && state.authUser && !state.cloudPostsLoaded && !state.cloudPostsLoading) {
+    const uid = state.authUser.uid;
+    state.cloudPostsLoading = true;
+    void loadCommunityData().then(data => {
+      if (state.authUser?.uid !== uid) return;
+      state.cloudPosts = data.posts;
+      state.followedUids = data.followedUserIds;
+      for (const post of data.posts) state.liked.delete(post.id);
+      for (const postId of data.likedPostIds) state.liked.add(postId);
+      state.cloudPostsLoaded = true;
+      state.cloudPostsLoading = false;
+      render(false);
+    }).catch(error => {
+      if (state.authUser?.uid !== uid) return;
+      state.cloudPostsLoaded = true;
+      state.cloudPostsLoading = false;
+      console.warn('Could not load Firebase community posts:', error?.code || error?.message);
+    });
+  }
+  if (state.authUser && !state.remoteCatalogLoaded && !state.remoteCatalogLoading) {
+    const uid = state.authUser.uid;
+    state.remoteCatalogLoading = true;
+    void loadPublicCatalog().then(catalog => {
+      if (state.authUser?.uid !== uid) return;
+      state.remoteCatalog = catalog;
+      state.remoteCatalogLoaded = true;
+      state.remoteCatalogLoading = false;
+      render(false);
+    }).catch(error => {
+      if (state.authUser?.uid !== uid) return;
+      state.remoteCatalogLoaded = true;
+      state.remoteCatalogLoading = false;
+      console.warn('Could not load Firebase catalog:', error?.code || error?.message);
+    });
+  }
 }
 function navigate(page) {
+  if (page === 'community') state.cloudPostsLoaded = false;
   if (page === 'more') state.page = 'more';
   else state.page = page;
   state.modal = null;
@@ -875,7 +984,7 @@ function incomingGroupKey() {
 function openIncomingGroupLink() {
   const key=incomingGroupKey();
   if(!key||!state.authUser)return false;
-  const allGroups=[...groups,...chatGroups,...state.customGroups];
+  const allGroups=[...getManagedGroups(),...chatGroups];
   const index=allGroups.findIndex(group=>String(group.id||group.name)===key);
   if(index<0)return false;
   state.returnPage='chats';
@@ -951,10 +1060,62 @@ function catalogGrid(items, type) {
   if (!items.length) return emptyState('لا توجد عناصر هنا بعد.');
   return `<div class="catalog-grid">${items.map(item => categoryCard(item,type)).join('')}</div>`;
 }
+function getManagedGroups() {
+  const remote = state.remoteCatalog.groups.map(group => ({
+    ...group,
+    name: group.title || group.name || 'مجموعة أنميستا',
+    title: group.description || group.summary || 'مجموعة مجتمعية',
+    count: String(group.memberCount || group.members || '0'),
+    members: String(group.memberCount || group.members || '0'),
+    img: group.imageUrl || group.img || 'group-ghayma.webp',
+    managed: true
+  }));
+  return [...remote, ...groups, ...state.customGroups];
+}
+function getManagedEvents() {
+  if (!state.remoteCatalog.events.length) return appEvents;
+  return state.remoteCatalog.events.map(event => ({
+    ...event,
+    date: event.startsAt || event.date || 'قريبًا',
+    image: event.imageUrl || event.image || 'achievement.webp',
+    description: event.description || event.summary || ''
+  }));
+}
+function getManagedSeasons() {
+  return state.remoteCatalog.seasons.map(season => ({
+    ...season,
+    dateLabel: [season.period, season.year].filter(Boolean).join(' · '),
+    description: season.description || ''
+  }));
+}
+function renderManagedSeasonShelf() {
+  const seasons = getManagedSeasons();
+  if (!seasons.length) return '';
+  return `<div class="managed-season-shelf"><div class="section-heading"><h2>مواسم منشورة</h2><button class="more-link" data-action="more-item" data-title="الأنمي">عرض الأنمي</button></div><div class="managed-season-list">${seasons.map(season => `<article class="managed-season-card"><small>${esc(season.dateLabel || 'موسم أنمي')}</small><strong>${esc(season.title || 'موسم')}</strong><p>${esc(season.description || '')}</p></article>`).join('')}</div></div>`;
+}
 function getCatalogItems(type) {
-  if (type === 'anime') return [...topAnime, ...posters].map((item,index) => ({ ...item, id: `anime-${index}`, img:item.img, type:'أنمي', subtitle:`${item.type} · ${item.year}` }));
+  if (type === 'anime') {
+    if (state.remoteCatalog.anime.length) return state.remoteCatalog.anime.map(item => ({
+      ...item,
+      img: item.imageUrl || item.img || 'achievement.webp',
+      image: item.imageUrl || item.img || 'achievement.webp',
+      type: 'أنمي',
+      subtitle: [item.year, item.airingStatus === 'upcoming' ? 'قادم' : item.airingStatus === 'finished' ? 'مكتمل' : 'مستمر'].filter(Boolean).join(' · ')
+    }));
+    return [...topAnime, ...posters].map((item,index) => ({ ...item, id: `anime-${index}`, img:item.img, type:'أنمي', subtitle:`${item.type} · ${item.year}` }));
+  }
   if (type === 'manga') return mangaItems.map(item => ({ ...item, img:item.image, subtitle:`مانجا · ${item.status}` }));
-  if (type === 'article') return articles.map(item => ({ ...item, img:item.image, subtitle:`${item.category} · ${item.date}` }));
+  if (type === 'article') {
+    const managedNews = state.remoteCatalog.news.map(item => ({
+      ...item,
+      category: item.category || 'خبر',
+      date: item.publishedAt || item.date || 'حديثًا',
+      image: item.imageUrl || item.image || 'achievement.webp',
+      img: item.imageUrl || item.image || 'achievement.webp',
+      summary: item.summary || item.content || ''
+    }));
+    return [...managedNews, ...articles.map(item => ({ ...item, img:item.image, subtitle:`${item.category} · ${item.date}` }))];
+  }
   if (type === 'character') return characters.map((item,index) => ({ ...item, id:`character-${index}`, subtitle:`${item.likes} إعجاب`, img:item.img }));
   if (type === 'company') return studios.map((item,index) => ({ ...item, id:`company-${index}`, subtitle:item.title }));
   if (type === 'person') return members.map((item,index) => ({ ...item, id:`person-${index}`, subtitle:item.handle, img:item.img }));
@@ -1001,7 +1162,7 @@ function sectionContent(title) {
   }
   if (title === 'التزيين والديكور') return `<div class="settings-card"><div class="settings-row"><span>${icon('moon')}<span><strong>المظهر الحالي</strong><small>${state.appSettings.lightMode?'فاتح':'داكن'}</small></span></span><button class="detail-primary" style="width:auto;padding:0 14px" data-action="toggle-theme">تغيير</button></div></div>`;
   if (title === 'اشتراك بريميوم') return `<div class="section-empty"><h2>مزايا بريميوم</h2><p>لم يتم تفعيل الاشتراكات أو الدفع داخل التطبيق بعد.</p><button data-action="more-item" data-title="متجر العناصر">استكشف متجر العناصر</button></div>`;
-  if (title === 'الفعاليات') return `<div class="events-list">${appEvents.map(event=>`<article class="event-page-card"><img src="${ASSET(event.image)}" alt="${esc(event.title)}"><div><small>${esc(event.date)}</small><h2>${esc(event.title)}</h2><p>${esc(event.description)}</p><button data-action="join-event" data-id="${event.id}">${state.registeredEvents.has(event.id)?'تم الانضمام ✓':'انضم إلى الفعالية'}</button></div></article>`).join('')}</div>`;
+  if (title === 'الفعاليات') return `<div class="events-list">${getManagedEvents().map(event=>`<article class="event-page-card"><img src="${ASSET(event.image)}" alt="${esc(event.title)}"><div><small>${esc(event.date)}</small><h2>${esc(event.title)}</h2><p>${esc(event.description)}</p><button data-action="join-event" data-id="${event.id}">${state.registeredEvents.has(event.id)?'تم الانضمام ✓':'انضم إلى الفعالية'}</button></div></article>`).join('')}</div>`;
   if (title === 'أعلى المساهمين') return `<div class="contributors-list">${members.slice(0,6).map((member,index)=>`<article class="contributor-row"><b>${index+1}</b>${avatar(member.img,member.name,'avatar')}<span><strong>${esc(member.name)}</strong><small>${index===0?'مساهم مميز':'عضو نشط في المجتمع'}</small></span><button data-action="public-profile" data-user="${esc(member.name)}">عرض</button></article>`).join('')}</div>`;
   if (title === 'المفضلة') return state.favoriteItems.length ? `<div class="saved-grid">${state.favoriteItems.map(item=>`<article class="saved-card">${categoryCard(item,item.kind||'anime')}<button data-action="remove-favorite" data-id="${esc(item.key)}" aria-label="إزالة من المفضلة">إزالة</button></article>`).join('')}</div>` : emptyState('لم تحفظ أي عناصر في المفضلة بعد.');
   if (title === 'قائمة الأنمي والمانجا') {
@@ -1019,7 +1180,7 @@ function sectionContent(title) {
     const articleCards = savedArticles.map(article=>categoryCard({...article,img:article.image,subtitle:article.category},'article')).join('');
     return items.length || savedArticles.length ? `${items.map(renderPost).join('')}${articleCards}` : emptyState('لا توجد عناصر في هذا القسم بعد.');
   }
-  if (title === 'الأنمي') return catalogGrid(getCatalogItems('anime'),'anime');
+  if (title === 'الأنمي') return `${renderManagedSeasonShelf()}${catalogGrid(getCatalogItems('anime'),'anime')}`;
   if (title === 'المانجا') return catalogGrid(getCatalogItems('manga'),'manga');
   if (title === 'المقالات') return catalogGrid(getCatalogItems('article'),'article');
   if (title === 'الشخصيات') return catalogGrid(getCatalogItems('character'),'character');
@@ -1194,16 +1355,22 @@ function renderModal() {
     const isStartingChat = state.modal.mode === 'new-chat';
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${isStartingChat?'محادثة جديدة':'الأعضاء'}</span><button class="sheet-close" data-action="close-modal">×</button></div><label class="member-search">${icon('search')}<input data-bind="member-search" value="${esc(state.memberQuery)}" placeholder="بحث الأعضاء..."></label><div class="member-list">${filtered.length?filtered.map(({member,index})=>`<div class="member-row">${avatar(member.img,member.name,'avatar')}<div class="member-info"><strong>${esc(member.name)}</strong><small dir="ltr">${esc(member.handle)}</small></div><button class="follow-btn" data-action="${isStartingChat?'start-member-chat':'follow'}" data-index="${index}" data-user="${esc(member.name)}">${isStartingChat?'مراسلة':state.followed.has(member.name)?'متابَع':'متابعة'}</button></div>`).join(''):'<p class="member-empty">لا يوجد أعضاء مطابقون.</p>'}</div></section></div>`;
   } else if (type === 'group-detail') {
-    const group = state.currentGroupData || [...groups,...state.customGroups][state.currentGroup] || groups[0];
+    const group = state.currentGroupData || getManagedGroups()[state.currentGroup] || groups[0];
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${esc(group.name)}</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="directory-banner" style="height:150px;margin:12px 0">${`<img src="${ASSET(group.img)}" alt="${esc(group.name)}">`}</div><p class="sheet-subtitle">${esc(group.title)} · ${group.count || '97'} عضوًا</p><div style="display:flex;gap:8px"><button class="primary-btn cyan-btn" data-action="join-group">انضم إلى المجموعة</button><button class="primary-btn" data-action="group-members">الأعضاء ${icon('users')}</button></div></section></div>`;
   } else if (type === 'comments') {
     const id = state.modal.id || 'reel-1';
     const starter = state.comments[id] || [];
-    const people = starter.length ? starter : [
+    const cloudPost = [...state.cloudPosts, ...state.userPosts].some(post => post.id === id && post.cloud);
+    const commentCount = [...state.cloudPosts, ...state.userPosts].find(post => post.id === id)?.comments ?? starter.length;
+    const people = starter.length ? starter : cloudPost ? [] : [
       { name: 'LaraTujink. ✧', img: 'character-eren.webp', text: 'تراباتي يا منقولي حبيبييييت هيك الشعر يا اما بلاش ✨🙏😔' },
       { name: '⚡ برق الإسلام ⚡', img: 'character-gojo.webp', text: 'تتزوج انا وانت ومدين وعبدالله بالجنة' }
     ];
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>جميع التعليقات</span><span class="muted" style="font-size:14px">٥ ${icon('heart')}</span></div><div class="comment-list">${people.map((person,index)=>{const commentKey=`${id}:${person.name}:${index}`;return `<div class="comment-preview"><div class="post-head">${avatar(person.img,person.name,'avatar')}<div class="post-user"><strong>${esc(person.name)}</strong><div class="post-time">قبل شهر</div></div><button class="post-more" aria-label="خيارات التعليق">•••</button></div><p>${esc(person.text)}</p><div class="comment-actions"><button data-action="reply-comment" data-user="${esc(person.name)}">رد</button><button class="comment-like ${state.likedComments.has(commentKey)?'liked':''}" data-action="like-comment" data-comment-id="${esc(commentKey)}" aria-label="إعجاب بالتعليق" aria-pressed="${state.likedComments.has(commentKey)}">${icon('like')}</button></div><div class="reply-count">عرض ${person.name.startsWith('Lara')?'11':'6'} ردود</div></div>`}).join('')}</div><form class="chat-compose" data-form="comment"><input name="comment" placeholder="إضافة تعليق..." autocomplete="off"><button type="submit" aria-label="إرسال">${icon('send')}</button></form></section></div>`;
+    const commentContent = state.cloudCommentsLoading.has(id) && !people.length
+      ? '<p class="member-empty">جار تحميل التعليقات من Firebase…</p>'
+      : people.length ? people.map((person,index)=>{const commentKey=`${id}:${person.id||person.name}:${index}`;return `<div class="comment-preview"><div class="post-head">${avatar(person.img,person.name,'avatar')}<div class="post-user"><strong>${esc(person.name)}</strong><div class="post-time">${esc(person.time || 'قبل شهر')}</div></div><button class="post-more" aria-label="خيارات التعليق">•••</button></div><p>${esc(person.text)}</p><div class="comment-actions"><button data-action="reply-comment" data-user="${esc(person.name)}">رد</button><button class="comment-like ${state.likedComments.has(commentKey)?'liked':''}" data-action="like-comment" data-comment-id="${esc(commentKey)}" aria-label="إعجاب بالتعليق" aria-pressed="${state.likedComments.has(commentKey)}">${icon('like')}</button></div><div class="reply-count">عرض ${person.name.startsWith('Lara')?'11':'6'} ردود</div></div>`}).join('')
+      : '<p class="member-empty">لا توجد تعليقات بعد.</p>';
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>جميع التعليقات</span><span class="muted" style="font-size:14px">${commentCount} ${icon('heart')}</span></div><div class="comment-list">${commentContent}</div><form class="chat-compose" data-form="comment"><input name="comment" placeholder="إضافة تعليق..." autocomplete="off"><button type="submit" aria-label="إرسال">${icon('send')}</button></form></section></div>`;
   } else if (type === 'compose') {
     const writerName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو أنميستا';
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="compose" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>إنشاء منشور</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="post-head" style="margin:12px 0">${avatar(state.authUser?.photoURL||'avatar-mazn.webp',writerName,'avatar')}<div><strong>${esc(writerName)}</strong><div class="post-handle">شارك ما يدور في بالك...</div></div></div><textarea class="sheet-textarea" name="postText" maxlength="1200" placeholder="ماذا تريد أن تشارك؟" required style="min-height:130px"></textarea><div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px"><span class="field-hint">حتى 1200 حرفًا</span><button type="submit" class="follow-btn">نشر</button></div></form></div>`;
@@ -1227,19 +1394,63 @@ function renderModal() {
 }
 
 function openGroup(index, groupId = '') {
-  const allGroups = [...groups,...state.customGroups];
+  const allGroups = getManagedGroups();
   const requested = groupId ? allGroups.find(group => String(group.id || group.name) === groupId) : null;
   state.currentGroupData = requested || allGroups[Number(index) || 0] || groups[0];
   state.currentGroup = Math.max(0,allGroups.indexOf(state.currentGroupData));
   setModal('group-detail');
 }
 function toggleLike(id) {
-  if (state.liked.has(id)) state.liked.delete(id); else state.liked.add(id);
+  if (!state.roleReady || state.userRole === 'guest') return toast('تحتاج إلى رتبة عضو للتفاعل.');
+  const cloudPost = [...state.cloudPosts, ...state.userPosts].find(post => post.id === id && post.cloud);
+  if (!cloudPost) {
+    if (state.liked.has(id)) state.liked.delete(id); else state.liked.add(id);
+    persistUserData();
+    render(false);
+    return;
+  }
+  const wasLiked = state.liked.has(id);
+  if (wasLiked) state.liked.delete(id); else state.liked.add(id);
   persistUserData();
   render(false);
+  void toggleCloudPostLike(id).then(result => {
+    if (result.liked) state.liked.add(id); else state.liked.delete(id);
+    for (const post of [state.cloudPosts, state.userPosts].flat()) {
+      if (post.id === id) { post.likes = result.likeCount; post.likeCount = result.likeCount; }
+    }
+    persistUserData();
+    render(false);
+  }).catch(error => {
+    if (wasLiked) state.liked.add(id); else state.liked.delete(id);
+    persistUserData();
+    render(false);
+    toast(firebaseAuthErrorMessage(error));
+  });
 }
-function toggleFollow(name) {
-  if (!name) return;
+function toggleFollow(name, targetUid = '') {
+  if (!name && !targetUid) return;
+  if (targetUid) {
+    if (!state.roleReady || state.userRole === 'guest') return toast('تحتاج إلى رتبة عضو للتفاعل.');
+    if (targetUid === state.authUser?.uid) return;
+    const wasFollowing = state.followedUids.has(targetUid);
+    if (wasFollowing) state.followedUids.delete(targetUid); else state.followedUids.add(targetUid);
+    if (wasFollowing) state.followed.delete(targetUid); else state.followed.add(targetUid);
+    persistUserData();
+    render(false);
+    void toggleCloudFollow(targetUid).then(result => {
+      if (result.following) { state.followedUids.add(targetUid); state.followed.add(targetUid); }
+      else { state.followedUids.delete(targetUid); state.followed.delete(targetUid); }
+      persistUserData();
+      render(false);
+    }).catch(error => {
+      if (wasFollowing) state.followedUids.add(targetUid); else state.followedUids.delete(targetUid);
+      if (wasFollowing) state.followed.add(targetUid); else state.followed.delete(targetUid);
+      persistUserData();
+      render(false);
+      toast(firebaseAuthErrorMessage(error));
+    });
+    return;
+  }
   if (state.followed.has(name)) state.followed.delete(name); else state.followed.add(name);
   persistUserData();
   render(false);
@@ -1324,6 +1535,39 @@ function openGroupMembers() {
   state.page = 'group-members';
   render(true);
 }
+const roleBootstrapByUid = new Map();
+const OWNER_ACCOUNT_EMAIL = 'marsmuhmdali@gmail.com';
+function bootstrapFirebaseRole(user) {
+  if (!user?.uid) return Promise.resolve('guest');
+  if (roleBootstrapByUid.has(user.uid)) return roleBootstrapByUid.get(user.uid);
+  const task = (async () => {
+    // Owner bootstrap is permitted only by the callable's server-side checks of
+    // the verified Google account and the single-owner Firestore record.
+    if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
+      try {
+        await callFirebaseFunction('claimProjectOwner');
+        state.ownerClaimNotice = '';
+      } catch (error) {
+        state.ownerClaimNotice = error?.message || firebaseAuthErrorMessage(error);
+        console.warn('Owner claim was not completed:', error?.code || error?.message);
+      }
+    }
+    try {
+      const profile = await callFirebaseFunction('ensureUserProfile');
+      if (['public', 'private'].includes(profile?.visibility)) {
+        state.appSettings.privateProfile = profile.visibility === 'private';
+        if (typeof profile.bio === 'string') state.profileBio = profile.bio;
+        persistUserData();
+      }
+    } catch (error) { console.warn('Firebase profile bootstrap was not completed:', error?.code || error?.message); }
+    try { await user.getIdToken(true); } catch { /* Continue to read the current cached claim. */ }
+    try { return await getCurrentUserRole(user, true); }
+    catch { return 'member'; }
+  })();
+  roleBootstrapByUid.set(user.uid, task);
+  return task;
+}
+
 async function finishFirebaseAuthentication(operation) {
   if (state.authBusy) return;
   state.authBusy = true;
@@ -1338,6 +1582,8 @@ async function finishFirebaseAuthentication(operation) {
     }
     state.authUser = credential.user;
     state.authReady = true;
+    state.userRole = await bootstrapFirebaseRole(credential.user);
+    state.roleReady = true;
     state.page = 'home';
     state.modal = null;
     state.authError = '';
@@ -1353,11 +1599,39 @@ async function finishFirebaseAuthentication(operation) {
 }
 function handleAction(action, button) {
   if ((!state.authReady || !state.authUser) && action !== 'auth-provider') return;
+  const memberActions = new Set(['compose','like-post','like-reel','follow','edit-profile','create-group','join-group','join-event','buy-item','library-remove','library-status','add-to-library','toggle-favorite','remove-favorite','save-article','save-reel','post-save','post-hide','choose-reaction','reply-comment','like-comment']);
+  if (memberActions.has(action) && !state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
+  if (memberActions.has(action) && state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
   const tab = button.dataset.tab;
   const filter = button.dataset.filter;
   const id = button.dataset.id;
   switch (action) {
     case 'navigate': navigate(button.dataset.page); break;
+    case 'open-admin':
+      if (!['moderator','admin','owner'].includes(state.userRole)) return toast('لا تملك صلاحية الوصول إلى لوحة الإدارة.');
+      state.returnPage = state.page;
+      state.page = 'admin';
+      state.modal = null;
+      render(true);
+      break;
+    case 'retry-owner-claim':
+      if (state.authUser?.email?.trim().toLowerCase() !== OWNER_ACCOUNT_EMAIL) return toast('هذا الإجراء مخصص لحساب المالك.');
+      void (async () => {
+        try {
+          await callFirebaseFunction('claimProjectOwner');
+          await auth.currentUser?.getIdToken(true);
+          state.userRole = await getCurrentUserRole(auth.currentUser, true);
+          state.roleReady = true;
+          state.ownerClaimNotice = '';
+          render(true);
+          toast(state.userRole === 'owner' ? 'تم تثبيت رتبة المالك عبر Firebase.' : 'تعذر تحديث رتبة المالك؛ تحقق من Firebase.');
+        } catch (error) {
+          state.ownerClaimNotice = error?.message || firebaseAuthErrorMessage(error);
+          render(false);
+          toast(firebaseAuthErrorMessage(error));
+        }
+      })();
+      break;
     case 'home-filter': state.homeAnimeFilter = filter; render(false); break;
     case 'community-tab': state.communityTab = tab; state.showReactionFor = null; render(true); break;
     case 'chats-tab': state.chatsTab = tab; render(true); break;
@@ -1368,7 +1642,7 @@ function handleAction(action, button) {
     case 'open-own-profile': openOwnProfile(); break;
     case 'public-profile': openPublicProfile(button.dataset.user); break;
     case 'profile-back': backFromDetail(); break;
-    case 'follow': toggleFollow(button.dataset.user); break;
+    case 'follow': toggleFollow(button.dataset.user, button.dataset.uid || ''); break;
     case 'open-chat': startChat(button.dataset.index); break;
     case 'open-profile-chat': startChatWithName(button.dataset.user||state.targetUser?.name||''); break;
     case 'open-group-room': startGroupChat(button.dataset.index); break;
@@ -1582,7 +1856,7 @@ function handleAction(action, button) {
     case 'members': state.memberQuery=''; setModal('members'); break;
     case 'start-member-chat': startMemberChat(button.dataset.index); break;
     case 'create-group': setModal('create-group'); break;
-    case 'join-group': enterGroupRoom(state.currentGroupData || [...groups,...state.customGroups][state.currentGroup] || groups[0]); break;
+    case 'join-group': enterGroupRoom(state.currentGroupData || getManagedGroups()[state.currentGroup] || groups[0]); break;
     case 'rules': state.returnPage=state.page; state.page='rules'; render(true); break;
     case 'language': state.modal?.type === 'language' ? closeModal() : setModal('language'); break;
     case 'select-language': state.language=button.dataset.language; persistUserData(); closeModal(); toast(`تم اختيار اللغة: ${state.language}`); break;
@@ -1605,7 +1879,29 @@ function handleAction(action, button) {
       if(reactionId)state.reactionByPost[reactionId]=button.dataset.emoji||'❤️';
       state.showReactionFor=null;persistUserData();render(false);toast(`تم التفاعل بـ ${button.dataset.emoji}`);break;
     }
-    case 'comments': setModal('comments', { id }); break;
+    case 'comments': {
+      const targetId = String(id || 'reel-1');
+      const isCloudPost = [...state.cloudPosts, ...state.userPosts].some(post => post.id === targetId && post.cloud);
+      const shouldLoad = isCloudPost && !state.cloudCommentsLoaded.has(targetId) && !state.cloudCommentsLoading.has(targetId);
+      if (shouldLoad) state.cloudCommentsLoading.add(targetId);
+      setModal('comments', { id: targetId });
+      if (shouldLoad) {
+        void loadPostComments(targetId).then(comments => {
+          const local = state.comments[targetId] || [];
+          const remoteIds = new Set(comments.map(comment => comment.id).filter(Boolean));
+          state.comments[targetId] = [...comments, ...local.filter(comment => !comment.id || !remoteIds.has(comment.id))];
+          state.cloudCommentsLoaded.add(targetId);
+          if (state.modal?.type === 'comments' && state.modal.id === targetId) renderModal();
+        }).catch(error => {
+          console.warn('Could not load Firebase comments:', error?.code || error?.message);
+          state.cloudCommentsLoaded.add(targetId);
+        }).finally(() => {
+          state.cloudCommentsLoading.delete(targetId);
+          if (state.modal?.type === 'comments' && state.modal.id === targetId) renderModal();
+        });
+      }
+      break;
+    }
     case 'reply-comment': {
       const input=document.querySelector('[data-form="comment"] input[name="comment"]');
       if(input){input.value=`@${button.dataset.user||''} `;input.focus();}
@@ -1702,6 +1998,47 @@ function handleAction(action, button) {
     case 'setting-toggle': {
       const key=button.dataset.setting;
       if(!Object.hasOwn(state.appSettings,key))break;
+      if (key === 'notifications') {
+        const enable = !state.appSettings.notifications;
+        if (enable) {
+          void enableFirebaseMessaging().then(() => {
+            state.appSettings.notifications = true;
+            persistUserData();
+            void connectForegroundMessages();
+            render(false);
+            toast('تم تفعيل إشعارات Firebase لهذا الجهاز.');
+          }).catch(error => toast(firebaseAuthErrorMessage(error)));
+        } else {
+          void disableFirebaseMessaging().then(() => {
+            state.appSettings.notifications = false;
+            foregroundMessageUnsubscribe?.();
+            foregroundMessageUnsubscribe = null;
+            persistUserData();
+            render(false);
+            toast('تم إيقاف إشعارات Firebase لهذا الجهاز.');
+          }).catch(error => toast(firebaseAuthErrorMessage(error)));
+        }
+        break;
+      }
+      if (key === 'privateProfile') {
+        if (!state.roleReady || state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
+        const wasPrivate = state.appSettings.privateProfile;
+        const isPrivate = !wasPrivate;
+        state.appSettings.privateProfile = isPrivate;
+        persistUserData();
+        render(false);
+        void callFirebaseFunction('updateUserProfile', {
+          displayName: state.authUser?.displayName || currentAccountName(),
+          bio: state.profileBio || '',
+          visibility: isPrivate ? 'private' : 'public'
+        }).catch(error => {
+          state.appSettings.privateProfile = wasPrivate;
+          persistUserData();
+          render(false);
+          toast(`تعذر تحديث خصوصية الملف في Firebase: ${error.message || 'تحقق من الاتصال.'}`);
+        });
+        break;
+      }
       state.appSettings[key]=!state.appSettings[key];persistUserData();render(false);break;
     }
     case 'support-faq': state.openFaqIndex=Number(button.dataset.index)===state.openFaqIndex?-1:Number(button.dataset.index);render(false);break;
@@ -1755,7 +2092,7 @@ document.addEventListener('input', (event) => {
     const list = document.querySelector('.group-list');
     if (list) {
       const groupTerm=normalizeSearchText(state.groupQuery);
-      const filtered = [...groups, ...state.customGroups].filter(group => normalizeSearchText(`${group.name} ${group.title}`).includes(groupTerm));
+      const filtered = getManagedGroups().filter(group => normalizeSearchText(`${group.name} ${group.title}`).includes(groupTerm));
       list.innerHTML = filtered.length ? filtered.map((group,index)=>groupCard(group,index)).join('') : `<div class="empty-state"><p role="status">لا توجد مجموعات مطابقة</p></div>`;
     }
   }
@@ -1818,6 +2155,9 @@ document.addEventListener('submit', (event) => {
   if (!form.dataset.form) return;
   event.preventDefault();
   if (!state.authReady || !state.authUser) return;
+  const memberOnlyForms = ['create-group','compose','comment','edit-profile','review','post-report','chat','group-chat','group-edit','chat-report'];
+  if (memberOnlyForms.includes(form.dataset.form) && !state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
+  if (memberOnlyForms.includes(form.dataset.form) && state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
   if (form.dataset.form === 'create-group') {
     const data = new FormData(form);
     const name = String(data.get('groupName') || '').trim();
@@ -1834,19 +2174,53 @@ document.addEventListener('submit', (event) => {
   } else if (form.dataset.form === 'compose') {
     const text = String(new FormData(form).get('postText') || '').trim();
     if (!text) return toast('اكتب شيئًا قبل النشر');
+    const uid = state.authUser.uid;
     const displayName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو أنميستا';
-    const post = { id: `user-${Date.now()}`, name: displayName, handle: state.authUser?.email||'', time: 'الآن', avatar: state.authUser?.photoURL||'avatar-mazn.webp', text, likes: 0, comments: 0 };
+    const localId = `user-${Date.now()}`;
+    const post = { id: localId, ownerUid: uid, name: displayName, handle: state.authUser?.email||'', time: 'الآن', avatar: state.authUser?.photoURL||'avatar-mazn.webp', text, likes: 0, comments: 0, cloud: false };
     state.userPosts.unshift(post);
     state.profileTab = 'posts';
     persistUserData();
     closeModal();
     render(false);
-    toast('تم نشر منشورك');
+    void createCommunityPost(text).then(remotePost => {
+      if (state.authUser?.uid !== uid) return;
+      const index = state.userPosts.findIndex(item => item.id === localId);
+      if (index >= 0) state.userPosts.splice(index, 1, remotePost);
+      state.cloudPosts = [remotePost, ...state.cloudPosts.filter(item => item.id !== remotePost.id)];
+      state.cloudPostsLoaded = true;
+      persistUserData();
+      render(false);
+      toast('تم نشر المنشور في مجتمع Firebase.');
+    }).catch(error => {
+      if (state.authUser?.uid === uid) toast(`حُفظ المنشور محليًا لكن تعذرت مزامنته مع Firebase: ${error.message || 'تحقق من الاتصال.'}`);
+    });
   } else if (form.dataset.form === 'comment') {
     const value = String(new FormData(form).get('comment') || '').trim();
     if (!value) return;
+    if (!state.roleReady || state.userRole === 'guest') return toast('تحتاج إلى رتبة عضو للتعليق.');
     const id = state.modal?.id || 'reel-1';
     if (!state.comments[id]) state.comments[id] = [];
+    const post = [...state.cloudPosts, ...state.userPosts].find(item => item.id === id && item.cloud);
+    if (post) {
+      const submit = form.querySelector('[type="submit"]');
+      if (submit) submit.disabled = true;
+      void createPostComment(id, value).then(comment => {
+        state.comments[id].unshift(comment);
+        state.cloudCommentsLoaded.add(id);
+        post.comments = (Number(post.comments) || 0) + 1;
+        post.commentCount = post.comments;
+        persistUserData();
+        render(false);
+        toast('تم نشر التعليق في Firebase.');
+      }).catch(error => {
+        state.comments[id].unshift({ name: currentAccountName(), img: currentAccountAvatar(), text: value, localOnly: true });
+        persistUserData();
+        renderModal();
+        toast(`حُفظ التعليق محليًا لكن تعذرت مزامنته: ${error.message || 'تحقق من الاتصال.'}`);
+      });
+      return;
+    }
     state.comments[id].unshift({ name: currentAccountName(), img: currentAccountAvatar(), text: value });
     persistUserData();
     renderModal();
@@ -1856,9 +2230,20 @@ document.addEventListener('submit', (event) => {
     const displayName=String(data.get('displayName')||'').trim();
     const bio=String(data.get('bio')||'').trim();
     if(!displayName)return toast('اكتب اسمًا صالحًا.');
-    void updateCurrentUserProfile(displayName).then(()=>{
-      if(state.authUser)state.authUser.displayName=displayName;
-      state.profileBio=bio;persistUserData();closeModal();render(false);toast('تم تحديث الملف الشخصي');
+    const uid = state.authUser.uid;
+    void updateCurrentUserProfile(displayName).then(async()=>{
+      if(state.authUser?.uid !== uid)return;
+      state.authUser.displayName=displayName;
+      state.profileBio=bio;
+      persistUserData();
+      closeModal();
+      render(false);
+      try {
+        await callFirebaseFunction('updateUserProfile', { displayName, bio });
+        toast('تم حفظ الملف الشخصي في Firebase.');
+      } catch (error) {
+        toast(`تم تحديث اسم الحساب، لكن تعذرت مزامنة النبذة: ${error.message || 'تحقق من اتصال Firebase.'}`);
+      }
     }).catch(error=>toast(firebaseAuthErrorMessage(error)));
   } else if (form.dataset.form === 'review') {
     const data=new FormData(form);
@@ -1870,7 +2255,14 @@ document.addEventListener('submit', (event) => {
     state.reviews.unshift({id:`review-${Date.now()}`,title,text,rating,kind,time:new Date().toISOString()});
     persistUserData();closeModal();render(false);toast('تم نشر مراجعتك');
   } else if (form.dataset.form === 'post-report') {
-    closeModal();toast('تم إرسال البلاغ إلى فريق الإشراف');
+    const id = state.modal?.id || '';
+    const reason = String(new FormData(form).get('reason') || 'سبب آخر');
+    const target = [...state.cloudPosts, ...state.userPosts].find(post => post.id === id && post.cloud);
+    closeModal();
+    if (target) {
+      void submitContentReport('post', id, reason).then(() => toast('تم إرسال البلاغ إلى فريق الإشراف في Firebase.'))
+        .catch(error => toast(`تعذر حفظ البلاغ: ${error.message || 'تحقق من الاتصال.'}`));
+    } else toast('هذا المنشور التجريبي غير مرتبط بـFirebase؛ لم يتم إرسال البلاغ.');
   } else if (form.dataset.form === 'chat' || form.dataset.form === 'group-chat') {
     const value = String(new FormData(form).get('message') || '').trim();
     if (!value) return;
@@ -1898,7 +2290,21 @@ document.addEventListener('submit', (event) => {
   }
 });
 
-onAuthStateChanged(auth,(user)=>{
+let authStateVersion = 0;
+let foregroundMessageUnsubscribe = null;
+async function connectForegroundMessages() {
+  if (foregroundMessageUnsubscribe || !state.appSettings.notifications || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    foregroundMessageUnsubscribe = await listenForFirebaseMessages(payload => {
+      const title = payload.notification?.title || 'Animeista';
+      const body = payload.notification?.body || 'لديك إشعار جديد.';
+      toast(`${title}: ${body}`);
+    });
+  } catch (error) { console.warn('Foreground Firebase Messaging is unavailable:', error?.code || error?.message); }
+}
+
+onAuthStateChanged(auth, user => {
+  const version = ++authStateVersion;
   const previousUid = state.authUser?.uid || '';
   const nextUser = user || null;
   state.authReady = true;
@@ -1907,15 +2313,33 @@ onAuthStateChanged(auth,(user)=>{
     if (previousUid !== nextUser.uid) {
       resetUserData();
       restoreUserData(nextUser.uid);
+      state.userRole = 'member';
+      state.roleReady = false;
     }
     if (state.page === 'auth' || state.page === 'auth-loading') state.page = 'home';
     document.getElementById('app-shell')?.classList.toggle('light-preview', Boolean(state.appSettings.lightMode));
   } else {
+    if (previousUid) roleBootstrapByUid.delete(previousUid);
+    foregroundMessageUnsubscribe?.();
+    foregroundMessageUnsubscribe = null;
+    state.userRole = 'guest';
+    state.roleReady = false;
+    state.ownerClaimNotice = '';
     state.page = 'auth';
     state.modal = null;
     state.authBusy = false;
   }
   if(nextUser)openIncomingGroupLink();
   render(true);
+  if (nextUser) {
+    void bootstrapFirebaseRole(nextUser).then(role => {
+      if (version !== authStateVersion || state.authUser?.uid !== nextUser.uid) return;
+      state.userRole = role;
+      state.roleReady = true;
+      if (state.page === 'admin' && !['moderator','admin','owner'].includes(role)) state.page = 'more';
+      if (state.appSettings.notifications) void connectForegroundMessages();
+      render(true);
+    });
+  }
 });
 render(true);
