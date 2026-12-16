@@ -1,13 +1,9 @@
 import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import {
-  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
-  OAuthProvider,
   onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
   signOut,
   signInWithPopup,
   updateProfile
@@ -34,68 +30,32 @@ export const analyticsReady = isSupported()
 
 export { onAuthStateChanged };
 
-export function signInWithEmail(email, password) {
-  const normalizedEmail = String(email || '').trim();
-  if (!normalizedEmail.includes('@')) {
-    const error = new Error('Use the email address registered to this account.');
-    error.code = 'auth/identifier-not-email';
+export function signInWithProvider(providerName) {
+  if (providerName !== 'google') {
+    const error = new Error('Google is the only supported sign-in provider.');
+    error.code = 'auth/operation-not-allowed';
     return Promise.reject(error);
   }
-  return signInWithEmailAndPassword(auth, normalizedEmail, password);
-}
-
-export async function createEmailAccount(email, password, displayName) {
-  const credential = await createUserWithEmailAndPassword(auth, String(email || '').trim(), password);
-  const name = String(displayName || '').trim();
-  if (name) {
-    try {
-      await updateProfile(credential.user, { displayName: name });
-    } catch {
-      // Account creation has succeeded; do not leave the user stranded on the login screen.
-    }
-  }
-  return credential;
-}
-
-export function signInWithProvider(providerName) {
-  if (providerName === 'google') {
-    return signInWithPopup(auth, new GoogleAuthProvider());
-  }
-  if (providerName === 'apple') {
-    const provider = new OAuthProvider('apple.com');
-    provider.addScope('email');
-    provider.addScope('name');
-    return signInWithPopup(auth, provider);
-  }
-  const error = new Error('Unsupported sign-in provider.');
-  error.code = 'auth/operation-not-allowed';
-  return Promise.reject(error);
+  return signInWithPopup(auth, new GoogleAuthProvider());
 }
 
 export function signOutCurrentUser() {
   return signOut(auth);
 }
 
-export function sendPasswordReset(email) {
-  const normalizedEmail = String(email || '').trim();
-  if (!normalizedEmail.includes('@')) {
-    const error = new Error('Enter the email address for your account.');
-    error.code = 'auth/invalid-email';
+export function updateCurrentUserProfile(displayName) {
+  if (!auth.currentUser) {
+    const error = new Error('You must be signed in to update your profile.');
+    error.code = 'auth/no-current-user';
     return Promise.reject(error);
   }
-  return sendPasswordResetEmail(auth, normalizedEmail);
+  return updateProfile(auth.currentUser, { displayName: String(displayName || '').trim() });
 }
 
 export function firebaseAuthErrorMessage(error) {
   const messages = {
-    'auth/identifier-not-email': 'استخدم البريد الإلكتروني المرتبط بحسابك لتسجيل الدخول.',
-    'auth/invalid-email': 'أدخل بريدًا إلكترونيًا صحيحًا.',
-    'auth/invalid-credential': 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
-    'auth/user-not-found': 'لا يوجد حساب بهذا البريد الإلكتروني.',
-    'auth/wrong-password': 'كلمة المرور غير صحيحة.',
-    'auth/email-already-in-use': 'هذا البريد الإلكتروني مسجّل مسبقًا.',
-    'auth/weak-password': 'كلمة المرور قصيرة؛ استخدم ٦ أحرف على الأقل.',
-    'auth/operation-not-allowed': 'طريقة تسجيل الدخول غير مفعّلة في إعدادات Firebase Authentication.',
+    'auth/no-current-user': 'سجّل الدخول مجددًا ثم حاول تحديث الملف الشخصي.',
+    'auth/operation-not-allowed': 'فعّل مزوّد Google في إعدادات Firebase Authentication.',
     'auth/user-disabled': 'تم تعطيل هذا الحساب.',
     'auth/popup-closed-by-user': 'أُغلقت نافذة تسجيل الدخول قبل اكتمال العملية.',
     'auth/popup-blocked': 'اسمح بالنوافذ المنبثقة ثم حاول مجددًا.',
