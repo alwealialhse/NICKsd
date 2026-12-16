@@ -1,75 +1,27 @@
- <!DOCTYPE html>
+<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>Nexus Ultra - Mazen Edition</title>
-    <link rel="stylesheet" href="style.css">
-    
-    <script src="https://cdn.jsdelivr.net/npm/@joeattardi/emoji-button@4.6.4/dist/index.min.js"></script>
-    
-    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-firestore-compat.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b0c">
+  <link rel="canonical" href="https://anmenis.netlify.app/">
+  <meta property="og:url" content="https://anmenis.netlify.app/">
+  <meta property="og:title" content="Animeista — عالم الأنمي والمجتمع">
+  <meta property="og:description" content="مجتمع أنميستا للدردشة ومشاركة كل ما تحب عن عالم الأنمي.">
+  <title>Animeista — عالم الأنمي والمجتمع</title>
+  <link rel="stylesheet" href="style.css">
 </head>
-<body onclick="hideMenu()">
-
-    <div id="banned-screen" style="z-index: 2000;">
-        <h1>🚫 تم طردك</h1>
-        <p>لقد تم حظرك من قبل المطور مازن لمخالفة القوانين.</p>
+<body>
+  <div class="app-shell" id="app-shell">
+    <div class="status-bar" aria-label="شريط حالة الهاتف">
+      <div class="status-left"><span>٣:٣٠</span><span class="battery"><i></i></span><span>٪١١</span><span class="muted-status">◖</span></div>
+      <div class="status-right"><span class="status-dot">◉</span><span>◉</span><span>✈</span><span>⌁</span><span>وضع الطائرة</span></div>
     </div>
-
-    <div id="img-verify-overlay">
-        <div class="verify-card">
-            <h3>تأكيد إرسال الصورة</h3>
-            <img id="verify-preview" src="">
-            <div class="verify-btns">
-                <button class="btn-cancel" onclick="cancelImg()">إلغاء ✕</button>
-                <button class="btn-confirm" onclick="confirmAndSend()">إرسال ✅</button>
-            </div>
-        </div>
-    </div>
-
-    <header style="z-index: 3000;"> 
-        <div class="header-right">
-            <span class="dev-badge">المطور: مازن</span>
-            <div id="typing-status">يكتب الآن...</div>
-        </div>
-        <div class="app-title">Nexus Ultra</div>
-        
-        <div id="admin-tools" style="display: flex; gap: 5px; align-items: center;">
-            <button class="btn-admin-del" onclick="showBannedList()" style="background: var(--accent); color: black; margin-left: 5px; padding: 5px 8px; border-radius: 5px; font-size: 10px; border: none; cursor: pointer;">المحظورين 🔓</button>
-            <button class="btn-admin-del" onclick="deleteAllMessages()" style="background: var(--danger); color: white; border: none; padding: 5px 8px; border-radius: 5px; font-size: 10px; cursor: pointer;">حذف الكل 💣</button>
-        </div>
-    </header>
-    
-    <main id="chat-screen"></main>
-
-    <div id="context-menu">
-        <div id="menu-action"></div>
-    </div>
-
-    <footer class="footer">
-        <div id="emoji-shelf" style="display:none; background:#0d1117; border-top:1px solid #30363d; padding:10px; max-height:200px; overflow-y:auto;">
-            <div id="emoji-container" style="display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; text-align: center;">
-                </div>
-        </div>
-
-        <div id="reply-preview" style="display:none;">
-            <div style="display: flex; flex-direction: column; overflow: hidden; max-width: 90%;">
-                <small style="color: var(--accent); font-weight: bold; font-size: 10px;">رداً على:</small>
-                <div id="rp-content" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: #fff;"></div>
-            </div>
-            <span onclick="closeReply()" style="cursor: pointer; color: var(--danger); font-weight: bold; padding: 5px;">✕</span>
-        </div>
-
-        <div class="in-box">
-            <span onclick="toggleAllEmojis()" class="input-icon" style="cursor:pointer; font-size: 20px;"></span>
-            <label class="input-icon" style="cursor:pointer; font-size: 20px;">️<input type="file" id="f-in" style="display:none" onchange="previewImg(event)" accept="image/*"></label>
-            <input type="text" id="m-in" placeholder="اكتب رسالة..." oninput="handleTyping()">
-            <button class="send-btn" onclick="sendText()">إرسال</button>
-        </div>
-    </footer>
-
-    <script src="script.js"></script>
+    <main id="screen" class="screen" aria-live="polite"></main>
+    <nav id="app-nav" class="app-nav" aria-label="التنقل الرئيسي"></nav>
+    <div class="system-nav" aria-hidden="true"><span class="sys-square"></span><span class="sys-circle"></span><span class="sys-triangle"></span></div>
+    <div id="modal-root"></div>
+  </div>
+  <script type="module" src="script.js"></script>
 </body>
 </html>

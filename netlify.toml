@@ -1,0 +1,12 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24.12.0"
+
+# Serve the Vite app for direct visits to app routes as well as the home page.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
