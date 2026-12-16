@@ -1,0 +1,133 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null
+        && (!exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('disabled', false) != true);
+    }
+    function uid() { return request.auth.uid; }
+    function role() { return signedIn() ? request.auth.token.get('role', 'member') : 'guest'; }
+    function isSelf(userId) { return signedIn() && uid() == userId; }
+    function isMember() { return signedIn() && role() in ['member', 'moderator', 'admin', 'owner']; }
+    function isModerator() { return signedIn() && role() in ['moderator', 'admin', 'owner']; }
+    function isAdmin() { return signedIn() && role() in ['admin', 'owner']; }
+    function isOwner() { return signedIn() && role() == 'owner'; }
+    function canReadPublished(data) { return data.get('status', '') == 'published' && data.get('visibility', 'public') == 'public'; }
+    function canReadCatalog(data) { return data.get('status', '') == 'published'; }
+    function groupMember(groupId) {
+      return signedIn() && (isAdmin() || exists(/databases/$(database)/documents/groups/$(groupId)/members/$(uid())));
+    }
+
+    match /users/{userId} {
+      allow read: if resource.data.get('visibility', 'public') == 'public' || isSelf(userId) || isAdmin();
+      allow create: if isMember() && isSelf(userId)
+        && request.resource.data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'visibility', 'createdAt', 'updatedAt', 'preferences'])
+        && request.resource.data.uid == userId
+        && request.resource.data.visibility in ['public', 'private'];
+      allow update: if isMember() && isSelf(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'visibility', 'updatedAt', 'preferences'])
+        && request.resource.data.uid == userId
+        && request.resource.data.visibility in ['public', 'private'];
+      allow delete: if false;
+
+      match /devices/{deviceId} {
+        allow read: if isSelf(userId);
+        allow write: if false;
+      }
+      match /notifications/{notificationId} {
+        allow read: if isSelf(userId);
+        allow write: if false;
+      }
+    }
+
+    match /roles/{userId} {
+      allow read: if isSelf(userId) || isAdmin();
+      allow write: if false;
+    }
+
+    match /posts/{postId} {
+      allow read: if canReadPublished(resource.data) || (signedIn() && resource.data.ownerUid == uid()) || isModerator();
+      // Social writes go through Cloud Functions so counters, limits, and audit checks stay atomic.
+      allow create, update, delete: if false;
+    }
+
+    match /comments/{commentId} {
+      allow read: if (resource.data.get('status', 'published') == 'published'
+          && resource.data.get('visibility', 'public') == 'public'
+          && exists(/databases/$(database)/documents/posts/$(resource.data.postId))
+          && get(/databases/$(database)/documents/posts/$(resource.data.postId)).data.get('status', '') == 'published'
+          && get(/databases/$(database)/documents/posts/$(resource.data.postId)).data.get('visibility', 'public') == 'public')
+        || isSelf(resource.data.ownerUid)
+        || isModerator();
+      // Cloud Functions validate the parent post and update its comment counter atomically.
+      allow create, update, delete: if false;
+    }
+
+    match /follows/{followId} {
+      allow read: if signedIn() && (resource.data.followerUid == uid() || resource.data.followingUid == uid());
+      // Cloud Functions own relationship writes to keep IDs, validation, and policy consistent.
+      allow create, update, delete: if false;
+    }
+
+    match /likes/{likeId} {
+      allow read: if signedIn() && resource.data.userUid == uid();
+      allow create, update, delete: if false;
+    }
+
+    match /reports/{reportId} {
+      allow read: if isModerator() || (signedIn() && resource.data.reporterUid == uid());
+      // Reporting and resolution are callable operations with server-side validation and audit trails.
+      allow create, update, delete: if false;
+    }
+
+    match /anime/{itemId} {
+      allow read: if canReadCatalog(resource.data) || isAdmin();
+      allow write: if false;
+    }
+    match /seasons/{itemId} {
+      allow read: if canReadCatalog(resource.data) || isAdmin();
+      allow write: if false;
+    }
+    match /news/{itemId} {
+      allow read: if canReadCatalog(resource.data) || isAdmin();
+      allow write: if false;
+    }
+    match /events/{itemId} {
+      allow read: if canReadCatalog(resource.data) || isAdmin();
+      allow write: if false;
+    }
+    match /groups/{groupId} {
+      allow read: if (resource.data.get('status', 'published') == 'published' && resource.data.get('privacy', 'public') == 'public') || groupMember(groupId);
+      allow write: if false;
+
+      match /members/{memberUid} {
+        allow read: if groupMember(groupId) || isSelf(memberUid) || isAdmin();
+        allow write: if false;
+      }
+      match /messages/{messageId} {
+        allow read: if groupMember(groupId);
+        allow create: if isMember() && groupMember(groupId)
+          && request.resource.data.keys().hasOnly(['senderUid', 'text', 'mediaUrl', 'mediaType', 'createdAt'])
+          && request.resource.data.senderUid == uid()
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 4000;
+        allow update, delete: if false;
+      }
+    }
+
+    match /admin_logs/{logId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow read: if isAdmin() || resource.data.visibility == 'public';
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

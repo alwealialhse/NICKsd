@@ -1,17 +1,18 @@
 import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import {
-  createUserWithEmailAndPassword,
   getAuth,
+  getIdTokenResult,
   GoogleAuthProvider,
-  OAuthProvider,
   onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
   signOut,
   signInWithPopup,
   updateProfile
 } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { getStorage } from 'firebase/storage';
+import { deleteToken, getMessaging, getToken, isSupported as isMessagingSupported, onMessage } from 'firebase/messaging';
 
 // Firebase web config is public client configuration; security belongs in Firebase rules.
 export const firebaseConfig = {
@@ -26,6 +27,79 @@ export const firebaseConfig = {
 
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+export const db = getFirestore(app);
+export const storage = getStorage(app);
+export const cloudFunctions = getFunctions(app, 'us-central1');
+
+export async function callFirebaseFunction(name, payload = {}) {
+  const callable = httpsCallable(cloudFunctions, String(name));
+  const result = await callable(payload);
+  return result.data;
+}
+
+export async function getCurrentUserRole(user = auth.currentUser, forceRefresh = false) {
+  if (!user) return 'guest';
+  const token = await getIdTokenResult(user, forceRefresh);
+  const role = token.claims?.role;
+  return ['guest','member','moderator','admin','owner'].includes(role) ? role : 'member';
+}
+
+export async function enableFirebaseMessaging() {
+  const vapidKey = String(import.meta.env?.VITE_FIREBASE_VAPID_KEY || '').trim();
+  if (!vapidKey) {
+    const error = new Error('A Firebase Web Push VAPID key is required.');
+    error.code = 'messaging/vapid-key-missing';
+    throw error;
+  }
+  if (typeof window === 'undefined' || !('Notification' in window) || !navigator.serviceWorker) {
+    const error = new Error('Push notifications are not supported in this browser.');
+    error.code = 'messaging/unsupported';
+    throw error;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    const error = new Error('Notification permission was not granted.');
+    error.code = 'messaging/permission-denied';
+    throw error;
+  }
+  if (!(await isMessagingSupported())) {
+    const error = new Error('Firebase Messaging is not supported in this browser.');
+    error.code = 'messaging/unsupported';
+    throw error;
+  }
+  const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+  const token = await getToken(getMessaging(app), { vapidKey, serviceWorkerRegistration: registration });
+  if (!token) {
+    const error = new Error('Firebase did not return a messaging token.');
+    error.code = 'messaging/token-unavailable';
+    throw error;
+  }
+  await callFirebaseFunction('registerDeviceToken', { token, platform: 'web' });
+  try { localStorage.setItem('animeira-fcm-token', token); } catch { /* Token registration still works if local storage is unavailable. */ }
+  return token;
+}
+
+export async function disableFirebaseMessaging() {
+  if (typeof window === 'undefined' || !(await isMessagingSupported())) return false;
+  const messaging = getMessaging(app);
+  let token = '';
+  try { token = localStorage.getItem('animeira-fcm-token') || ''; } catch { /* Fall back to Firebase Messaging token storage. */ }
+  if (!token && typeof navigator !== 'undefined' && navigator.serviceWorker) {
+    try {
+      const vapidKey = String(import.meta.env?.VITE_FIREBASE_VAPID_KEY || '').trim();
+      token = await getToken(messaging, vapidKey ? { vapidKey } : undefined);
+    } catch { /* A previously registered token can still be removed from the local client. */ }
+  }
+  if (token && auth.currentUser) await callFirebaseFunction('unregisterDeviceToken', { token });
+  await deleteToken(messaging);
+  try { localStorage.removeItem('animeira-fcm-token'); } catch { /* Ignore unavailable storage. */ }
+  return true;
+}
+
+export async function listenForFirebaseMessages(callback) {
+  if (typeof callback !== 'function' || !(await isMessagingSupported())) return () => {};
+  return onMessage(getMessaging(app), callback);
+}
 
 // Analytics is intentionally optional (for example, when storage is unavailable).
 export const analyticsReady = isSupported()
@@ -34,68 +108,32 @@ export const analyticsReady = isSupported()
 
 export { onAuthStateChanged };
 
-export function signInWithEmail(email, password) {
-  const normalizedEmail = String(email || '').trim();
-  if (!normalizedEmail.includes('@')) {
-    const error = new Error('Use the email address registered to this account.');
-    error.code = 'auth/identifier-not-email';
+export function signInWithProvider(providerName) {
+  if (providerName !== 'google') {
+    const error = new Error('Google is the only supported sign-in provider.');
+    error.code = 'auth/operation-not-allowed';
     return Promise.reject(error);
   }
-  return signInWithEmailAndPassword(auth, normalizedEmail, password);
-}
-
-export async function createEmailAccount(email, password, displayName) {
-  const credential = await createUserWithEmailAndPassword(auth, String(email || '').trim(), password);
-  const name = String(displayName || '').trim();
-  if (name) {
-    try {
-      await updateProfile(credential.user, { displayName: name });
-    } catch {
-      // Account creation has succeeded; do not leave the user stranded on the login screen.
-    }
-  }
-  return credential;
-}
-
-export function signInWithProvider(providerName) {
-  if (providerName === 'google') {
-    return signInWithPopup(auth, new GoogleAuthProvider());
-  }
-  if (providerName === 'apple') {
-    const provider = new OAuthProvider('apple.com');
-    provider.addScope('email');
-    provider.addScope('name');
-    return signInWithPopup(auth, provider);
-  }
-  const error = new Error('Unsupported sign-in provider.');
-  error.code = 'auth/operation-not-allowed';
-  return Promise.reject(error);
+  return signInWithPopup(auth, new GoogleAuthProvider());
 }
 
 export function signOutCurrentUser() {
   return signOut(auth);
 }
 
-export function sendPasswordReset(email) {
-  const normalizedEmail = String(email || '').trim();
-  if (!normalizedEmail.includes('@')) {
-    const error = new Error('Enter the email address for your account.');
-    error.code = 'auth/invalid-email';
+export function updateCurrentUserProfile(displayName) {
+  if (!auth.currentUser) {
+    const error = new Error('You must be signed in to update your profile.');
+    error.code = 'auth/no-current-user';
     return Promise.reject(error);
   }
-  return sendPasswordResetEmail(auth, normalizedEmail);
+  return updateProfile(auth.currentUser, { displayName: String(displayName || '').trim() });
 }
 
 export function firebaseAuthErrorMessage(error) {
   const messages = {
-    'auth/identifier-not-email': 'استخدم البريد الإلكتروني المرتبط بحسابك لتسجيل الدخول.',
-    'auth/invalid-email': 'أدخل بريدًا إلكترونيًا صحيحًا.',
-    'auth/invalid-credential': 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
-    'auth/user-not-found': 'لا يوجد حساب بهذا البريد الإلكتروني.',
-    'auth/wrong-password': 'كلمة المرور غير صحيحة.',
-    'auth/email-already-in-use': 'هذا البريد الإلكتروني مسجّل مسبقًا.',
-    'auth/weak-password': 'كلمة المرور قصيرة؛ استخدم ٦ أحرف على الأقل.',
-    'auth/operation-not-allowed': 'طريقة تسجيل الدخول غير مفعّلة في إعدادات Firebase Authentication.',
+    'auth/no-current-user': 'سجّل الدخول مجددًا ثم حاول تحديث الملف الشخصي.',
+    'auth/operation-not-allowed': 'فعّل مزوّد Google في إعدادات Firebase Authentication.',
     'auth/user-disabled': 'تم تعطيل هذا الحساب.',
     'auth/popup-closed-by-user': 'أُغلقت نافذة تسجيل الدخول قبل اكتمال العملية.',
     'auth/popup-blocked': 'اسمح بالنوافذ المنبثقة ثم حاول مجددًا.',
@@ -104,7 +142,17 @@ export function firebaseAuthErrorMessage(error) {
     'auth/network-request-failed': 'تعذر الاتصال بخدمة Firebase؛ تحقق من الإنترنت وحاول مجددًا.',
     'auth/too-many-requests': 'محاولات كثيرة؛ انتظر قليلًا ثم حاول مجددًا.',
     'auth/internal-error': 'حدث خطأ داخلي في خدمة المصادقة؛ حاول مجددًا.',
-    'auth/operation-not-supported-in-this-environment': 'طريقة تسجيل الدخول هذه غير مدعومة في هذا المتصفح.'
+    'auth/operation-not-supported-in-this-environment': 'طريقة تسجيل الدخول هذه غير مدعومة في هذا المتصفح.',
+    'functions/unauthenticated': 'سجّل الدخول ثم حاول مرة أخرى.',
+    'functions/permission-denied': 'لا تملك الصلاحية اللازمة لتنفيذ هذا الإجراء.',
+    'functions/failed-precondition': 'يلزم إكمال إعداد آمن في Firebase قبل تنفيذ هذا الإجراء.',
+    'functions/not-found': 'الخدمة غير منشورة في Firebase بعد.',
+    'functions/unavailable': 'خدمة Firebase غير متاحة مؤقتًا؛ حاول لاحقًا.',
+    'functions/invalid-argument': 'تحقق من البيانات المدخلة ثم أعد المحاولة.',
+    'messaging/vapid-key-missing': 'أضف مفتاح Web Push من إعدادات Firebase قبل تفعيل الإشعارات.',
+    'messaging/unsupported': 'إشعارات الويب غير مدعومة في هذا المتصفح.',
+    'messaging/permission-denied': 'لم يتم منح إذن الإشعارات لهذا الموقع.',
+    'messaging/token-unavailable': 'تعذر إنشاء رمز الإشعارات؛ تحقق من إعدادات Firebase.'
   };
   return messages[error?.code] || 'تعذر إتمام العملية. تحقق من إعدادات Firebase وحاول مجددًا.';
 }
