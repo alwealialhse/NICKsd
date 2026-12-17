@@ -17,8 +17,10 @@ import { getDownloadURL, ref as firebaseStorageRef, uploadBytes } from 'firebase
 import { adminPageMarkup, mountAdminPanel } from './admin.js';
 import {
   createCommunityPost,
+  createPaidGroup,
   createPostComment,
   loadCommunityData,
+  loadOwnWallet,
   loadPostComments,
   loadPublicAppConfig,
   loadPublicCatalog,
@@ -28,6 +30,7 @@ import {
   loadPublicProfile,
   loadFollowCounts,
   loadFollowList,
+  purchaseStoreItem,
   searchPublicProfiles,
   submitContentReport,
   toggleCloudFollow,
@@ -92,6 +95,10 @@ const state = {
   purchasedItems: new Set(),
   libraryFilter: 'watching',
   coins: 0,
+  walletStatus: 'idle',
+  walletError: '',
+  pendingGroupCreation: null,
+  groupCreateBusy: false,
   profileBio: '',
   profileCover: '',
   followCounts: {},
@@ -264,8 +271,8 @@ function persistUserData() {
       userPosts: state.userPosts, customGroups: state.customGroups, favoriteItems: state.favoriteItems,
       library: state.library, reviews: state.reviews, savedPosts: [...state.savedPosts],
       savedReels: [...state.savedReels], hiddenPosts: [...state.hiddenPosts],
-      registeredEvents: [...state.registeredEvents], invitedMembers: [...state.invitedMembers], mutedUsers: [...state.mutedUsers], purchasedItems: [...state.purchasedItems],
-      coins: state.coins, profileBio: state.profileBio, profileCover: state.profileCover, appSettings: state.appSettings,
+      registeredEvents: [...state.registeredEvents], invitedMembers: [...state.invitedMembers], mutedUsers: [...state.mutedUsers],
+      profileBio: state.profileBio, profileCover: state.profileCover, appSettings: state.appSettings,
       chatMuted:[...state.chatMuted], chatBlocked:[...state.chatBlocked], chatBackground:state.chatBackground,
       chatHistory: state.chatHistory, comments: state.comments, reactionByPost: state.reactionByPost,
       language: state.language,
@@ -278,7 +285,7 @@ function restoreUserData(uid) {
   if (!key || typeof localStorage === 'undefined') return;
   try {
     const data = JSON.parse(localStorage.getItem(key) || '{}');
-    for (const name of ['liked','following','followed','likedComments','savedPosts','savedReels','hiddenPosts','registeredEvents','invitedMembers','mutedUsers','purchasedItems']) {
+    for (const name of ['liked','following','followed','likedComments','savedPosts','savedReels','hiddenPosts','registeredEvents','invitedMembers','mutedUsers']) {
       if (Array.isArray(data[name])) state[name] = new Set(data[name]);
     }
     for (const name of ['userPosts','customGroups','favoriteItems','reviews']) {
@@ -288,7 +295,6 @@ function restoreUserData(uid) {
       anime: Array.isArray(data.library.anime) ? data.library.anime : [],
       manga: Array.isArray(data.library.manga) ? data.library.manga : []
     };
-    if (Number.isFinite(data.coins)) state.coins = Math.max(0, data.coins);
     if (typeof data.profileBio === 'string') state.profileBio = data.profileBio;
     if (typeof data.profileCover === 'string') state.profileCover = data.profileCover;
     if (data.appSettings && typeof data.appSettings === 'object') state.appSettings = { ...state.appSettings, ...data.appSettings };
@@ -346,6 +352,10 @@ function resetUserData() {
   state.mutedUsers = new Set();
   state.purchasedItems = new Set();
   state.coins = 0;
+  state.walletStatus = 'idle';
+  state.walletError = '';
+  state.pendingGroupCreation = null;
+  state.groupCreateBusy = false;
   state.profileBio = '';
   state.profileCover = '';
   state.followCounts = {};
@@ -990,6 +1000,26 @@ async function loadAdminAccessDirectory(force = false) {
     if (state.authUser?.uid === uid && state.page === 'more') render(false);
   }
 }
+function walletBalanceText() {
+  if (state.walletStatus === 'ready') return new Intl.NumberFormat('en-US').format(state.coins);
+  if (state.walletStatus === 'error') return 'غير متاح';
+  return 'جار التحميل…';
+}
+function walletBalanceBadgeText() {
+  if (state.walletStatus === 'ready') return new Intl.NumberFormat('en-US').format(state.coins);
+  return state.walletStatus === 'error' ? '—' : '…';
+}
+function walletRetryButton(className = 'wallet-retry-btn') {
+  return state.walletStatus === 'error'
+    ? `<button type="button" class="${className}" data-action="wallet-retry">إعادة المحاولة</button>`
+    : '';
+}
+function callableArabicMessage(error, fallback) {
+  let message = String(error?.message || '').trim();
+  const separator = message.lastIndexOf(':');
+  if (separator >= 0) message = message.slice(separator + 1).trim();
+  return message && message.length <= 180 && /[\u0600-\u06FF]/.test(message) ? message : fallback;
+}
 function morePage() {
   const accountName = currentAccountName();
   const accountAvatar = currentAccountAvatar();
@@ -1000,7 +1030,7 @@ function morePage() {
     : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
-    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
+    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge" title="${state.walletStatus === 'ready' ? 'رصيد محفظتك المرتبط بحسابك' : 'تعذر عرض رصيد المحفظة'}">${walletBalanceBadgeText()} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
     <div class="profile-stats"><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="followers"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="following"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
@@ -1352,6 +1382,25 @@ function render(resetScroll = true) {
   if (followCountUid) ensureFollowCounts(followCountUid);
   if (state.page === 'admin') void mountAdminPanel(state.userRole);
   if (state.page === 'more' && canViewAdminAccessDirectory()) void loadAdminAccessDirectory();
+  if (state.authUser && state.walletStatus === 'idle') {
+    const uid = state.authUser.uid;
+    state.walletStatus = 'loading';
+    void loadOwnWallet().then(wallet => {
+      if (state.authUser?.uid !== uid) return;
+      state.coins = wallet.balance;
+      state.purchasedItems = new Set(wallet.purchasedItemIds);
+      state.walletStatus = 'ready';
+      state.walletError = '';
+      render(false);
+      if (wallet.granted) toast('تمت إضافة 20,000 عملة إلى محفظتك الدائمة.');
+    }).catch(error => {
+      if (state.authUser?.uid !== uid) return;
+      state.walletStatus = 'error';
+      state.walletError = error?.code || error?.message || 'unknown-error';
+      console.warn('Could not load Firebase wallet:', state.walletError);
+      render(false);
+    });
+  }
   if (needsCommunityData() && state.authUser && !state.cloudPostsLoaded && !state.cloudPostsLoading) {
     const uid = state.authUser.uid;
     state.cloudPostsLoading = true;
@@ -1642,7 +1691,14 @@ function normalizeManagedGroup(group) {
 }
 function getManagedGroups() {
   const remote = state.remoteCatalog.groups.map(normalizeManagedGroup);
-  return [...remote, ...groups, ...state.customGroups];
+  const seenIds = new Set();
+  return [...remote, ...groups, ...state.customGroups].filter(group => {
+    const id = String(group?.id || '');
+    if (!id) return true;
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
 }
 function getManagedEvents() {
   return state.remoteCatalog.events.map(event => ({
@@ -1775,7 +1831,7 @@ function sectionContent(title) {
   if (title === 'الإعدادات') return `<div class="settings-card"><button class="settings-row" data-action="setting-toggle" data-setting="notifications"><span>${icon('bell')}<span><strong>الإشعارات</strong><small>تنبيهات التطبيق على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.notifications?'on':''}"></i></button><button class="settings-row" data-action="setting-toggle" data-setting="privateProfile"><span>${icon('shield')}<span><strong>حساب خاص</strong><small>تفعيل الخصوصية على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.privateProfile?'on':''}"></i></button><button class="settings-row" data-action="toggle-theme"><span>${icon('moon')}<span><strong>المظهر</strong><small>${state.appSettings.lightMode?'فاتح':'داكن'}</small></span></span>${icon('chevron')}</button><button class="settings-row" data-action="language"><span>${icon('globe')}<span><strong>اللغة</strong><small>${esc(state.language)}</small></span></span>${icon('chevron')}</button><button class="settings-row" data-action="auth-sign-out"><span>${icon('user')}<span><strong>تسجيل الخروج</strong><small>إنهاء الجلسة على هذا الجهاز</small></span></span>${icon('chevron')}</button></div>`;
   if (title === 'متجر العناصر') {
     const items = getManagedStoreItems();
-    return `<div class="store-balance"><span>رصيدك</span><strong>${state.coins} <i>🪙</i></strong></div>${items.length ? `<div class="store-grid">${items.map(item=>`<article class="store-card">${item.imageUrl ? `<img class="store-item-image" src="${ASSET(item.imageUrl)}" alt="${esc(item.title)}" loading="lazy">` : `<span class="store-item-icon">${icon(item.icon)}</span>`}<strong>${esc(item.title)}</strong><small>${item.cost} عملة</small>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button data-action="buy-item" data-id="${esc(item.id)}" ${state.purchasedItems.has(item.id)?'disabled':''}>${state.purchasedItems.has(item.id)?'تم الشراء ✓':'شراء'}</button></article>`).join('')}</div>` : emptyState('لا توجد عناصر متاحة في المتجر بعد.')}`;
+    return `<div class="store-balance"><span>رصيدك</span><strong>${walletBalanceText()} <i>🪙</i></strong>${walletRetryButton()}</div>${items.length ? `<div class="store-grid">${items.map(item=>`<article class="store-card">${item.imageUrl ? `<img class="store-item-image" src="${ASSET(item.imageUrl)}" alt="${esc(item.title)}" loading="lazy">` : `<span class="store-item-icon">${icon(item.icon)}</span>`}<strong>${esc(item.title)}</strong><small>${item.cost} عملة</small>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button data-action="buy-item" data-id="${esc(item.id)}" ${state.walletStatus !== 'ready' || state.purchasedItems.has(item.id)?'disabled':''}>${state.purchasedItems.has(item.id)?'تم الشراء ✓':state.walletStatus==='ready'?'شراء':'جار التحقق من الرصيد'}</button></article>`).join('')}</div>` : emptyState('لا توجد عناصر متاحة في المتجر بعد.')}`;
   }
   if (title === 'المقالات المحفوظة') {
     const items = getCatalogItems('article').filter(article => state.savedPosts.has(article.id));
@@ -2211,7 +2267,9 @@ function renderModal() {
       ? `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>عن المجموعة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><p class="sheet-subtitle">${esc(group.description || 'لا يوجد وصف لهذه المجموعة.')}</p><div class="group-about-stat">${icon('users')}${group.members || group.count ? ` ${esc(group.members || group.count)} عضوًا ·` : ''} ${group.privacy==='private'?'مجموعة خاصة':'مجموعة عامة'}</div></section></div>`
       : `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop>${emptyState('لا توجد مجموعة محددة.')}</section></div>`;
   } else if (type === 'create-group') {
-    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="create-group" data-stop><div class="sheet-handle"></div><div class="create-cost">تكلفة إنشاء المجموعة: 🪙 20</div><input class="sheet-input" name="groupName" maxlength="50" placeholder="اسم المجموعة" required><small class="field-hint">الحد الأقصى 50.</small><textarea class="sheet-textarea" name="groupDescription" maxlength="1000" placeholder="وصف قصير (اختياري)..."></textarea><small class="field-hint">الحد الأقصى 1000.</small><textarea class="sheet-textarea" name="keywords" maxlength="500" placeholder="كلمات مفتاحية (اختياري)..." style="min-height:75px"></textarea><small class="field-hint">افصل بين الكلمات باستخدام ، الحد الأقصى 500.</small><button class="primary-btn" type="submit">إنشاء مجموعة</button></form></div>`;
+    const pending = state.pendingGroupCreation || {};
+    const createDisabled = state.walletStatus !== 'ready' || state.groupCreateBusy;
+    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="create-group" data-stop><div class="sheet-handle"></div><div class="create-cost">تكلفة إنشاء المجموعة: 🪙 20 · رصيدك: ${walletBalanceText()}</div>${walletRetryButton('wallet-modal-retry')}<input class="sheet-input" name="groupName" maxlength="50" placeholder="اسم المجموعة" value="${esc(pending.name || '')}" required><small class="field-hint">الحد الأقصى 50.</small><textarea class="sheet-textarea" name="groupDescription" maxlength="1000" placeholder="وصف قصير (اختياري)...">${esc(pending.description || '')}</textarea><small class="field-hint">الحد الأقصى 1000.</small><textarea class="sheet-textarea" name="keywords" maxlength="500" placeholder="كلمات مفتاحية (اختياري)..." style="min-height:75px"></textarea><small class="field-hint">افصل بين الكلمات باستخدام ، الحد الأقصى 500.</small><button class="primary-btn" type="submit" ${createDisabled?'disabled':''}>${state.groupCreateBusy?'جار إنشاء المجموعة…':'إنشاء مجموعة'}</button></form></div>`;
   } else if (type === 'members') {
     const memberTerm=normalizeSearchText(state.memberQuery);
     const filtered = members.map((member,index)=>({member,index})).filter(({member})=>normalizeSearchText(`${member.name} ${member.handle}`).includes(memberTerm));
@@ -2550,6 +2608,11 @@ function handleAction(action, button) {
   const id = button.dataset.id;
   switch (action) {
     case 'navigate': navigate(button.dataset.page); break;
+    case 'wallet-retry':
+      state.walletStatus = 'idle';
+      state.walletError = '';
+      render(false);
+      break;
     case 'open-follow-list': openFollowList(button.dataset.kind); break;
     case 'refresh-follow-list':
       if (state.page !== 'follow-list' || !state.followListUid) return toast('قائمة المتابعة غير متاحة لهذا الحساب.');
@@ -3042,11 +3105,28 @@ function handleAction(action, button) {
       persistUserData();render(false);toast(state.registeredEvents.has(eventId)?'تم تسجيلك في الفعالية':'تم إلغاء مشاركتك');break;
     }
     case 'buy-item': {
-      const item=getManagedStoreItems().find(entry=>entry.id===button.dataset.id);
-      if(!item)break;
-      if(state.purchasedItems.has(item.id)){toast('هذا العنصر موجود لديك بالفعل.');break;}
-      if(state.coins<item.cost){toast('رصيدك غير كافٍ لشراء هذا العنصر.');break;}
-      state.coins-=item.cost;state.purchasedItems.add(item.id);persistUserData();render(false);toast(`تم شراء ${item.title}`);break;
+      const item = getManagedStoreItems().find(entry => entry.id === button.dataset.id);
+      if (!item) break;
+      if (state.walletStatus !== 'ready') return toast('يجب تحميل رصيد محفظتك قبل الشراء.');
+      if (state.purchasedItems.has(item.id)) return toast('هذا العنصر موجود لديك بالفعل.');
+      const uid = state.authUser?.uid;
+      void purchaseStoreItem(item.id).then(result => {
+        if (state.authUser?.uid !== uid) return;
+        state.coins = result.balance;
+        state.purchasedItems.add(item.id);
+        render(false);
+        toast(result.alreadyOwned ? 'هذا العنصر موجود لديك بالفعل.' : `تم شراء ${item.title}`);
+      }).catch(error => {
+        if (state.authUser?.uid !== uid) return;
+        console.warn('Could not purchase a store item:', error?.code || error?.message);
+        if (String(error?.code || '').endsWith('/failed-precondition')) {
+          state.walletStatus = 'idle';
+          state.walletError = '';
+        }
+        render(false);
+        toast(callableArabicMessage(error, 'تعذر إتمام الشراء الآن.'));
+      });
+      break;
     }
     case 'setting-toggle': {
       const key=button.dataset.setting;
@@ -3263,7 +3343,7 @@ document.addEventListener('change', (event) => {
   scrollChatToBottom();
   toast(mediaType === 'video' ? 'تم إرفاق الفيديو' : 'تم إرفاق الصورة');
 });
-document.addEventListener('submit', (event) => {
+document.addEventListener('submit', async (event) => {
   const form = event.target;
   if (!form.dataset.form) return;
   event.preventDefault();
@@ -3274,16 +3354,65 @@ document.addEventListener('submit', (event) => {
   if (form.dataset.form === 'create-group') {
     const data = new FormData(form);
     const name = String(data.get('groupName') || '').trim();
+    const description = String(data.get('groupDescription') || '').trim();
     if (!name) return toast('اكتب اسم المجموعة أولاً');
-    if (state.coins < 20) return toast('تحتاج إلى 20 عملة لإنشاء مجموعة.');
-    state.coins -= 20;
-    state.customGroups.unshift({ id:`custom-${Date.now()}`, ownerUid:state.authUser?.uid||'', name, title: String(data.get('groupDescription') || 'مجموعة جديدة'), description:String(data.get('groupDescription')||''), count: '1', members:'1', img: '', privacy:'public', staffOnly:false });
-    state.groupQuery = '';
-    state.chatsTab = 'directory';
-    persistUserData();
-    closeModal();
-    render(true);
-    toast('تم إنشاء المجموعة بنجاح');
+    if (state.walletStatus !== 'ready') return toast('تعذر التحقق من محفظتك. أعد المحاولة قبل إنشاء المجموعة.');
+    if (state.groupCreateBusy) return;
+
+    let pending = state.pendingGroupCreation;
+    if (!pending || pending.name !== name || pending.description !== description) {
+      pending = { requestId: crypto.randomUUID(), name, description };
+      state.pendingGroupCreation = pending;
+    }
+    const uid = state.authUser.uid;
+    state.groupCreateBusy = true;
+    const submitButton = form.querySelector('button[type="submit"]');
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = 'جار إنشاء المجموعة…';
+    }
+    try {
+      const result = await createPaidGroup({ name, description, requestId: pending.requestId });
+      if (state.authUser?.uid !== uid) return;
+      state.coins = result.balance;
+      state.walletStatus = 'ready';
+      state.walletError = '';
+      const createdGroup = {
+        ...result.group,
+        id: String(result.group.id),
+        name: result.group.title,
+        title: result.group.description || 'مجموعة مجتمعية',
+        description: result.group.description || '',
+        count: '1',
+        members: '1',
+        img: '',
+        ownerUid: uid,
+        userOwned: true
+      };
+      state.customGroups.unshift(createdGroup);
+      state.remoteCatalog.groups = [
+        result.group,
+        ...state.remoteCatalog.groups.filter(group => String(group.id || '') !== String(result.group.id))
+      ];
+      state.pendingGroupCreation = null;
+      state.groupCreateBusy = false;
+      state.groupQuery = '';
+      state.chatsTab = 'directory';
+      persistUserData();
+      closeModal();
+      render(true);
+      toast(result.alreadyCreated ? 'تم تأكيد إنشاء المجموعة السابقة' : 'تم إنشاء المجموعة وخصم 20 عملة من محفظتك');
+    } catch (error) {
+      if (state.authUser?.uid !== uid) return;
+      state.groupCreateBusy = false;
+      console.warn('Could not create a paid Firebase group:', error?.code || error?.message);
+      if (String(error?.code || '').endsWith('/failed-precondition')) {
+        state.walletStatus = 'idle';
+        state.walletError = '';
+      }
+      render(false);
+      toast(callableArabicMessage(error, 'تعذر إنشاء المجموعة الآن. تحقق من اتصالك ورصيدك ثم حاول مجددًا.'));
+    }
   } else if (form.dataset.form === 'compose') {
     const text = String(new FormData(form).get('postText') || '').trim();
     if (!text) return toast('اكتب شيئًا قبل النشر');

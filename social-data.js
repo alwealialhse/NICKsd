@@ -38,6 +38,37 @@ export function loadPublicAppConfig() {
   return callFirebaseFunction('getPublicAppConfig');
 }
 
+export async function loadOwnWallet() {
+  if (!auth.currentUser) throw new Error('تسجيل الدخول مطلوب لقراءة المحفظة.');
+  const result = await callFirebaseFunction('getWallet');
+  if (!Number.isSafeInteger(result?.balance) || result.balance < 0) throw new Error('استجابة رصيد المحفظة غير صالحة.');
+  return {
+    balance: result.balance,
+    granted: result.granted === true,
+    purchasedItemIds: Array.isArray(result.purchasedItemIds)
+      ? result.purchasedItemIds.filter(itemId => typeof itemId === 'string').slice(0, 500)
+      : []
+  };
+}
+
+export async function purchaseStoreItem(itemId) {
+  const result = await callFirebaseFunction('purchaseStoreItem', { itemId: String(itemId || '') });
+  if (!Number.isSafeInteger(result?.balance) || result.balance < 0) throw new Error('استجابة رصيد المحفظة غير صالحة.');
+  return result;
+}
+
+export async function createPaidGroup({ name, description, requestId }) {
+  const result = await callFirebaseFunction('createPaidGroup', {
+    name: String(name || ''),
+    description: String(description || ''),
+    requestId: String(requestId || '')
+  });
+  if (!Number.isSafeInteger(result?.balance) || result.balance < 0 || !result.group?.id) {
+    throw new Error('استجابة إنشاء المجموعة غير صالحة.');
+  }
+  return result;
+}
+
 export async function loadPublicCatalog() {
   const names = [
     'anime', 'manga', 'seasons', 'news', 'events', 'groups', 'characters', 'companies',

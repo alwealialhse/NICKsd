@@ -48,6 +48,20 @@ service cloud.firestore {
       }
     }
 
+    match /wallets/{userId} {
+      allow read: if isSelf(userId);
+      allow write: if false;
+
+      match /transactions/{transactionId} {
+        allow read: if isSelf(userId);
+        allow write: if false;
+      }
+      match /purchases/{itemId} {
+        allow read: if isSelf(userId);
+        allow write: if false;
+      }
+    }
+
     match /roles/{userId} {
       allow read: if isSelf(userId) || isAdmin();
       allow write: if false;

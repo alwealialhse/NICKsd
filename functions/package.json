@@ -7,7 +7,7 @@
     "node": "22"
   },
   "scripts": {
-    "check": "node --check index.js && node --check policy.js",
+    "check": "node --check index.js && node --check policy.js && node --check wallet-policy.js",
     "test": "node --test"
   },
   "dependencies": {
