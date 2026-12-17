@@ -186,6 +186,20 @@ export async function loadOwnFollowList(uid, kind = 'followers') {
   }));
 }
 
+export async function loadFollowList(uid, kind = 'followers') {
+  const profileId = String(uid || '').trim();
+  const direction = kind === 'following' ? 'following' : 'followers';
+  if (!profileId || profileId.includes('/')) throw new Error('معرّف الملف الشخصي غير صالح.');
+  if (auth.currentUser?.uid === profileId) return loadOwnFollowList(profileId, direction);
+
+  const result = await callFirebaseFunction('getFollowList', { targetUid: profileId, kind: direction });
+  if (result?.targetUid !== profileId || !Array.isArray(result.people)) throw new Error('تعذر التحقق من قائمة المتابعة.');
+  return result.people.map(person => ({
+    name: String(person?.name || '').trim() || 'عضو انميسا',
+    photoURL: String(person?.photoURL || '').trim()
+  }));
+}
+
 export async function loadPublicProfile(uid) {
   const profileId = String(uid || '').trim();
   if (!profileId || profileId.includes('/')) return null;

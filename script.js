@@ -27,7 +27,7 @@ import {
   loadPublicPost,
   loadPublicProfile,
   loadFollowCounts,
-  loadOwnFollowList,
+  loadFollowList,
   searchPublicProfiles,
   submitContentReport,
   toggleCloudFollow,
@@ -507,9 +507,13 @@ function updateProfileCoverPreview() {
   image.style.top = `${-metrics.overflowY * draft.y}px`;
 }
 function profileFollowCount(uid, field) {
-  const counts = uid ? state.followCounts[uid] : null;
-  const value = counts?.[field];
-  return Number.isInteger(value) && value >= 0 ? String(value) : '0';
+  const targetUid = String(uid || '').trim();
+  if (!targetUid) return '—';
+  const counts = state.followCounts[targetUid];
+  if (!counts) return '…';
+  if (counts.error) return '—';
+  const value = counts[field];
+  return Number.isInteger(value) && value >= 0 ? String(value) : '—';
 }
 async function createProfileCoverBlob(draft) {
   const image = draft?.image;
@@ -1104,24 +1108,25 @@ function profilePage(isPublic = false) {
 }
 function followListPage() {
   const kind = state.followListKind === 'following' ? 'following' : 'followers';
-  const title = kind === 'following' ? (state.returnPage === 'public-profile' ? 'يتابع' : 'أتابع') : 'المتابعون';
-  const isOwnList = Boolean(state.followListUid && state.followListUid === state.authUser?.uid);
+  const isPublicProfileList = state.returnPage === 'public-profile';
+  const title = kind === 'following' ? (isPublicProfileList ? 'يتابع' : 'أتابع') : 'المتابعون';
+  const emptyMessage = isPublicProfileList
+    ? (kind === 'following' ? 'لا يتابع هذا الحساب أي حسابات حتى الآن.' : 'لا يوجد متابعون لهذا الحساب حتى الآن.')
+    : (kind === 'following' ? 'لا توجد حسابات تتابعها حتى الآن.' : 'لا يوجد متابعون حتى الآن.');
   const people = Array.isArray(state.followListPeople) ? state.followListPeople : null;
   let content;
   if (!state.followListUid) {
     content = '<div class="follow-list-message">لا تتوفر قائمة المتابعة لهذا الملف الشخصي.</div>';
-  } else if (!isOwnList) {
-    content = '<div class="follow-list-message">قائمة المتابعة متاحة لصاحب الحساب فقط حفاظًا على الخصوصية.</div>';
   } else if (state.followListError) {
     content = `<div class="follow-list-message follow-list-error"><p>تعذر تحميل القائمة الآن.</p><button type="button" data-action="refresh-follow-list">إعادة المحاولة</button></div>`;
   } else if (state.followListLoading || !people) {
     content = '<div class="follow-list-message" role="status">جار تحميل القائمة…</div>';
   } else if (!people.length) {
-    content = `<div class="follow-list-empty">${icon('users')}<p>${kind === 'following' ? 'لا توجد حسابات تتابعها حتى الآن.' : 'لا يوجد متابعون حتى الآن.'}</p></div>`;
+    content = `<div class="follow-list-empty">${icon('users')}<p>${emptyMessage}</p></div>`;
   } else {
     content = `<ul class="follow-list-rows" aria-live="polite">${people.map(person => `<li class="follow-list-person">${avatar(person.photoURL, person.name, 'follow-list-avatar')}<strong>${esc(person.name)}</strong></li>`).join('')}</ul>`;
   }
-  const count = isOwnList && people ? `<small>${people.length} حساب</small>` : '';
+  const count = people ? `<small>${people.length} حساب</small>` : '';
   return `<div class="follow-list-page"><header class="follow-list-header"><button type="button" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><div><h1>${esc(title)}</h1>${count}</div></header><main class="follow-list-content">${content}</main></div>`;
 }
 
@@ -1285,18 +1290,19 @@ function ensureFollowCounts(uid) {
   });
 }
 async function loadFollowListPage() {
-  const uid = String(state.authUser?.uid || '').trim();
-  if (!uid || state.followListUid !== uid) return;
+  const targetUid = String(state.followListUid || '').trim();
+  const viewerUid = String(state.authUser?.uid || '').trim();
+  if (!targetUid || !viewerUid) return;
   const kind = state.followListKind === 'following' ? 'following' : 'followers';
   const requestId = ++state.followListRequest;
   state.followListLoading = true;
   state.followListError = '';
   try {
-    const people = await loadOwnFollowList(uid, kind);
-    if (state.followListRequest !== requestId || state.authUser?.uid !== uid || state.followListUid !== uid || state.followListKind !== kind) return;
+    const people = await loadFollowList(targetUid, kind);
+    if (state.followListRequest !== requestId || state.authUser?.uid !== viewerUid || state.followListUid !== targetUid || state.followListKind !== kind) return;
     state.followListPeople = people;
   } catch (error) {
-    if (state.followListRequest !== requestId || state.authUser?.uid !== uid || state.followListUid !== uid) return;
+    if (state.followListRequest !== requestId || state.authUser?.uid !== viewerUid || state.followListUid !== targetUid) return;
     state.followListError = error?.code || error?.message || 'unknown-error';
     console.warn('Could not load Firebase follow list:', state.followListError);
   } finally {
@@ -1440,7 +1446,7 @@ function openFollowList(kind) {
   state.followListUid = targetUid;
   state.followListKind = kind === 'following' ? 'following' : 'followers';
   state.followListPeople = null;
-  state.followListLoading = targetUid !== '' && targetUid === state.authUser?.uid;
+  state.followListLoading = Boolean(targetUid && state.authUser?.uid);
   state.followListError = '';
   state.modal = null;
   state.page = 'follow-list';
@@ -2546,7 +2552,7 @@ function handleAction(action, button) {
     case 'navigate': navigate(button.dataset.page); break;
     case 'open-follow-list': openFollowList(button.dataset.kind); break;
     case 'refresh-follow-list':
-      if (state.page !== 'follow-list' || state.followListUid !== state.authUser?.uid) return toast('قائمة المتابعة غير متاحة لهذا الحساب.');
+      if (state.page !== 'follow-list' || !state.followListUid) return toast('قائمة المتابعة غير متاحة لهذا الحساب.');
       void loadFollowListPage();
       render(false);
       break;

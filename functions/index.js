@@ -7,7 +7,7 @@ const { FieldValue, getFirestore } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const { HttpsError, onCall } = require('firebase-functions/v2/https');
-const { ASSIGNABLE_ROLES, ROLES, isDesignatedOwnerIdentity, mergeRoleClaim, canAssignRole, canModerateContent } = require('./policy');
+const { ASSIGNABLE_ROLES, ROLES, isDesignatedOwnerIdentity, mergeRoleClaim, canAssignRole, canModerateContent, canViewProfileFollowData, shouldExposeFollowListMember } = require('./policy');
 
 initializeApp();
 setGlobalOptions({ region: 'us-central1', maxInstances: 20 });
@@ -604,7 +604,7 @@ exports.getFollowCounts = onCall(async request => {
   if (!profileSnap.exists) error('not-found', 'لم يتم العثور على الملف الشخصي.');
 
   const viewerUid = request.auth?.uid || '';
-  if (profileSnap.data().visibility === 'private' && viewerUid !== targetUid) {
+  if (!canViewProfileFollowData(profileSnap.data().visibility, viewerUid, targetUid)) {
     error('not-found', 'الملف الشخصي غير متاح للعامة.');
   }
   if (viewerUid) {
@@ -621,6 +621,53 @@ exports.getFollowCounts = onCall(async request => {
     followers: Math.max(0, followersSnapshot.data().count || 0),
     following: Math.max(0, followingSnapshot.data().count || 0)
   };
+});
+
+exports.getFollowList = onCall(async request => {
+  const targetUid = cleanString(request.data?.targetUid, 'targetUid', 128, true);
+  const kind = request.data?.kind;
+  if (targetUid.includes('/')) error('invalid-argument', 'معرّف الملف الشخصي غير صالح.');
+  if (!['followers', 'following'].includes(kind)) error('invalid-argument', 'نوع قائمة المتابعة غير صالح.');
+
+  const profileSnap = await profileRef(targetUid).get();
+  if (!profileSnap.exists) error('not-found', 'لم يتم العثور على الملف الشخصي.');
+  const viewerUid = request.auth?.uid || '';
+  if (!canViewProfileFollowData(profileSnap.data().visibility, viewerUid, targetUid)) {
+    error('not-found', 'الملف الشخصي غير متاح للعامة.');
+  }
+  if (viewerUid) {
+    const viewer = await auth.getUser(viewerUid).catch(() => null);
+    if (!viewer || viewer.disabled) error('permission-denied', 'الحساب غير متاح.');
+  }
+
+  const queryField = kind === 'followers' ? 'followingUid' : 'followerUid';
+  const memberField = kind === 'followers' ? 'followerUid' : 'followingUid';
+  const relationshipSnapshot = await db.collection('follows')
+    .where(queryField, '==', targetUid)
+    .limit(500)
+    .get();
+  const memberUids = [...new Set(relationshipSnapshot.docs
+    .map(snapshot => String(snapshot.data()?.[memberField] || '').trim())
+    .filter(memberUid => memberUid && memberUid !== targetUid && !memberUid.includes('/')))];
+  const profileBatches = await Promise.all(Array.from({ length: Math.ceil(memberUids.length / 100) }, (_, index) => {
+    const batch = memberUids.slice(index * 100, (index + 1) * 100);
+    return db.getAll(...batch.map(profileRef));
+  }));
+  const profilesByUid = new Map(profileBatches.flat().map(snapshot => [snapshot.id, snapshot]));
+  const viewerOwnsTarget = viewerUid === targetUid;
+  const people = memberUids.flatMap(memberUid => {
+    const memberSnap = profilesByUid.get(memberUid);
+    if (!memberSnap?.exists) return viewerOwnsTarget ? [{ name: 'عضو انميسا', photoURL: '' }] : [];
+    const member = memberSnap.data();
+    if (!shouldExposeFollowListMember(member.visibility, viewerOwnsTarget)) return [];
+    if (member.visibility === 'private') return [{ name: 'حساب خاص', photoURL: '' }];
+    return [{
+      name: String(member.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا',
+      photoURL: typeof member.photoURL === 'string' ? member.photoURL.slice(0, 2048) : ''
+    }];
+  });
+
+  return { targetUid, kind, people };
 });
 
 exports.createReport = onCall(async request => {

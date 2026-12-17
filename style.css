@@ -339,8 +339,7 @@ img { display: block; max-width: 100%; }
 .gold-badge { border-color:#ac8021; color:#ffd248; }
 .crown-badge { width:42px; height:42px; border-radius:50%; display:grid; place-items:center; background:linear-gradient(145deg,#ffe9a9,#9c5c08); color:#ffd94b; font-size:22px; }
 .profile-stats { margin:5px 16px 22px; height:67px; border-radius:32px; display:flex; align-items:center; background:#141516; border:1px solid #191a1b; }
-.profile-stat { flex:1; min-width:0; padding:0; border-radius:0; color:inherit; background:transparent; appearance:none; -webkit-appearance:none; text-align:center; display:flex; justify-content:center; gap:9px; align-items:center; font-size:17px; -webkit-user-select:none; user-select:none; }
-.profile-stat:active { background:rgba(8,168,225,.08); }
+.profile-stat { flex:1; min-width:0; padding:0; border-radius:0; color:inherit; background:transparent; appearance:none; -webkit-appearance:none; text-align:center; display:flex; justify-content:center; gap:9px; align-items:center; font-size:17px; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
 .profile-stat + .profile-stat { border-right:1px solid #2b2c2e; }
 .profile-shortcuts { display:flex; gap:13px; padding:4px 22px 18px; }
 .shortcut-card { flex:1; min-height:91px; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:5px; border-radius:40px; color:#e9e9eb; background:linear-gradient(145deg,#242629,#101112); font-size:14px; font-weight:800; }
@@ -383,7 +382,6 @@ img { display: block; max-width: 100%; }
 .profile-main-info .bio { margin:24px auto 14px; max-width:370px; font-size:18px; line-height:1.7; }
 .profile-counters { display:flex; justify-content:center; align-items:center; margin:0 auto 21px; max-width:330px; -webkit-user-select:none; user-select:none; }
 .profile-counter { flex:1; min-height:55px; padding:0; border:0; border-radius:0; color:inherit; background:transparent; appearance:none; -webkit-appearance:none; display:flex; flex-direction:column; justify-content:center; align-items:center; font-size:17px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
-.profile-counter:active { background:rgba(8,168,225,.08); }
 .profile-counter strong { font-size:inherit; font-weight:800; font-variant-numeric:tabular-nums; }
 .profile-counter + .profile-counter { border-right:1px solid #27282a; }
 .profile-counter small { color:#a2a3aa; font-size:13px; margin-top:3px; }

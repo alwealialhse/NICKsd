@@ -36,4 +36,22 @@ function canModerateContent(actorRole, action) {
   return action === 'archive' && ['admin', 'owner'].includes(actorRole);
 }
 
-module.exports = { ROLES, ASSIGNABLE_ROLES, OWNER_EMAIL, isDesignatedOwnerIdentity, mergeRoleClaim, canAssignRole, canModerateContent };
+function canViewProfileFollowData(visibility, viewerUid, profileUid) {
+  return visibility !== 'private' || (Boolean(viewerUid) && viewerUid === profileUid);
+}
+
+function shouldExposeFollowListMember(visibility, viewerOwnsTarget) {
+  return visibility !== 'private' || viewerOwnsTarget;
+}
+
+module.exports = {
+  ROLES,
+  ASSIGNABLE_ROLES,
+  OWNER_EMAIL,
+  isDesignatedOwnerIdentity,
+  mergeRoleClaim,
+  canAssignRole,
+  canModerateContent,
+  canViewProfileFollowData,
+  shouldExposeFollowListMember
+};

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { canAssignRole, canModerateContent, isDesignatedOwnerIdentity, mergeRoleClaim } = require('../policy');
+const { canAssignRole, canModerateContent, isDesignatedOwnerIdentity, mergeRoleClaim, canViewProfileFollowData, shouldExposeFollowListMember } = require('../policy');
 
 test('only the verified Google account with the configured owner email is the project owner', () => {
   const googleProvider = [{ providerId: 'google.com' }];
@@ -32,6 +32,19 @@ test('owner custom claims require the configured verified Google identity and ar
     role: 'owner',
     featureFlag: true
   });
+});
+
+test('public follow lists are readable while private profile follow data remains owner-only', () => {
+  assert.equal(canViewProfileFollowData('public', '', 'target'), true);
+  assert.equal(canViewProfileFollowData('private', 'target', 'target'), true);
+  assert.equal(canViewProfileFollowData('private', 'viewer', 'target'), false);
+  assert.equal(canViewProfileFollowData('private', '', 'target'), false);
+});
+
+test('private accounts are hidden from public follow lists but anonymized for their owner', () => {
+  assert.equal(shouldExposeFollowListMember('public', false), true);
+  assert.equal(shouldExposeFollowListMember('private', false), false);
+  assert.equal(shouldExposeFollowListMember('private', true), true);
 });
 
 test('only admin and owner may manage assignable roles', () => {
