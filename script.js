@@ -27,6 +27,7 @@ import {
   loadPublicPost,
   loadPublicProfile,
   loadFollowCounts,
+  loadOwnFollowList,
   searchPublicProfiles,
   submitContentReport,
   toggleCloudFollow,
@@ -135,6 +136,12 @@ const state = {
   adminAccessPeopleError: '',
   adminAccessPeopleUid: '',
   adminAccessPeopleRequest: 0,
+  followListUid: '',
+  followListKind: 'followers',
+  followListPeople: null,
+  followListLoading: false,
+  followListError: '',
+  followListRequest: 0,
   ownerClaimNotice: '',
   chatDraft: '',
   chatPickerTab: null,
@@ -306,6 +313,7 @@ function restoreUserData(uid) {
 }
 function resetUserData() {
   clearAdminAccessDirectory();
+  clearFollowList();
   resetUserCollections();
   resetComposerState();
   state.liked = new Set();
@@ -499,12 +507,9 @@ function updateProfileCoverPreview() {
   image.style.top = `${-metrics.overflowY * draft.y}px`;
 }
 function profileFollowCount(uid, field) {
-  if (!uid) return 'غير متاح';
-  const counts = state.followCounts[uid];
-  if (!counts) return '…';
-  if (counts.error) return 'غير متاح';
-  const value = counts[field];
-  return Number.isInteger(value) && value >= 0 ? String(value) : 'غير متاح';
+  const counts = uid ? state.followCounts[uid] : null;
+  const value = counts?.[field];
+  return Number.isInteger(value) && value >= 0 ? String(value) : '0';
 }
 async function createProfileCoverBlob(draft) {
   const image = draft?.image;
@@ -594,6 +599,14 @@ function clearAdminAccessDirectory() {
   state.adminAccessPeopleError = '';
   state.adminAccessPeopleUid = '';
 }
+function clearFollowList() {
+  state.followListRequest += 1;
+  state.followListUid = '';
+  state.followListKind = 'followers';
+  state.followListPeople = null;
+  state.followListLoading = false;
+  state.followListError = '';
+}
 function header(title, action = '') {
   return `<div class="section-heading"><h2>${title}</h2>${action ? `<button class="more-link" data-action="toast" data-message="${esc(action)}">${action}</button>` : ''}</div>`;
 }
@@ -657,7 +670,7 @@ const categories = [
 function renderNav() {
   const nav = document.getElementById('app-nav');
   const accountAvatar = state.authUser?.photoURL || '';
-  const hidden = ['profile-detail', 'public-profile', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section', 'admin'].includes(state.page);
+  const hidden = ['profile-detail', 'public-profile', 'follow-list', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section', 'admin'].includes(state.page);
   nav.classList.toggle('hidden', hidden || !state.authUser);
   const adminControl = document.getElementById('global-admin-control');
   if (adminControl) {
@@ -984,7 +997,7 @@ function morePage() {
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
     <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
-    <div class="profile-stats"><button class="profile-stat" data-action="more-item" data-title="المتابعون"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button class="profile-stat" data-action="more-item" data-title="أتابع"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
+    <div class="profile-stats"><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="followers"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="following"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
     <div class="manufacture-grid">${catHTML}</div>
@@ -1016,7 +1029,7 @@ function profileTop(isPublic) {
   const countUid = isPublic ? target.uid : state.authUser?.uid;
   const followingCount = profileFollowCount(countUid, 'following');
   const followersCount = profileFollowCount(countUid, 'followers');
-  const counters = `<button class="profile-counter" data-action="more-item" data-title="أتابع"><strong>${esc(followingCount)}</strong><small>${isPublic?'يتابع':'أتابع'}</small></button><button class="profile-counter" data-action="more-item" data-title="المتابعون"><strong>${esc(followersCount)}</strong><small>المتابعون</small></button>`;
+  const counters = `<button type="button" class="profile-counter" data-action="open-follow-list" data-kind="following" aria-label="${isPublic ? 'عرض قائمة الحسابات التي يتابعها' : 'عرض قائمة الحسابات التي أتابعها'}"><strong>${esc(followingCount)}</strong><small>${isPublic?'يتابع':'أتابع'}</small></button><button type="button" class="profile-counter" data-action="open-follow-list" data-kind="followers" aria-label="عرض قائمة المتابعين"><strong>${esc(followersCount)}</strong><small>المتابعون</small></button>`;
   const publicActions = `<div class="external-actions"><button class="follow-main" data-action="follow" data-user="${esc(name)}" data-uid="${esc(target.uid || '')}">${icon('following')}<span>${state.followed.has(name) || (target.uid && state.followedUids.has(target.uid)) ? 'إلغاء المتابعة' : 'متابعة'}</span></button><button class="external-icon" data-action="toggle-user-notifications" data-user="${esc(name)}" aria-label="${state.mutedUsers.has(name)?'تفعيل الإشعارات':'كتم الإشعارات'}" aria-pressed="${state.mutedUsers.has(name)}">${icon('bell')}</button><button class="external-icon" data-action="open-profile-chat" data-user="${esc(name)}" aria-label="مراسلة">${icon('chat')}</button><button class="external-icon gift" data-action="more-item" data-title="متجر العناصر" aria-label="إرسال هدية">🎁</button></div>${target.followsYou ? '<div class="follow-note">يتابعك</div>' : ''}`;
   const bioCard = isPublic
     ? `<div class="profile-bio-card"><div class="profile-bio-title">نبذة</div><div class="profile-bio-line">${icon('info')} <span>${esc(bio || 'لا توجد نبذة بعد.')}</span></div></div>`
@@ -1088,6 +1101,28 @@ function compactPublicBar() {
 function profilePage(isPublic = false) {
   const tabsClass = isPublic ? 'profile-tabs public-tabs' : 'profile-tabs';
   return `<div class="profile-page ${isPublic ? 'public-profile-page' : ''}">${isPublic ? compactPublicBar() : ''}${profileTop(isPublic)}<div class="${tabsClass}">${profileTabs.map(([id,label])=>`<button class="profile-tab ${state.profileTab===id?'active':''}" data-action="profile-tab" data-tab="${id}">${label}</button>`).join('')}</div><section class="profile-content">${profileContent(isPublic)}</section>${!isPublic ? `<button class="profile-fab" data-action="compose" aria-label="إنشاء منشور">${icon('edit')}</button>` : ''}</div>`;
+}
+function followListPage() {
+  const kind = state.followListKind === 'following' ? 'following' : 'followers';
+  const title = kind === 'following' ? (state.returnPage === 'public-profile' ? 'يتابع' : 'أتابع') : 'المتابعون';
+  const isOwnList = Boolean(state.followListUid && state.followListUid === state.authUser?.uid);
+  const people = Array.isArray(state.followListPeople) ? state.followListPeople : null;
+  let content;
+  if (!state.followListUid) {
+    content = '<div class="follow-list-message">لا تتوفر قائمة المتابعة لهذا الملف الشخصي.</div>';
+  } else if (!isOwnList) {
+    content = '<div class="follow-list-message">قائمة المتابعة متاحة لصاحب الحساب فقط حفاظًا على الخصوصية.</div>';
+  } else if (state.followListError) {
+    content = `<div class="follow-list-message follow-list-error"><p>تعذر تحميل القائمة الآن.</p><button type="button" data-action="refresh-follow-list">إعادة المحاولة</button></div>`;
+  } else if (state.followListLoading || !people) {
+    content = '<div class="follow-list-message" role="status">جار تحميل القائمة…</div>';
+  } else if (!people.length) {
+    content = `<div class="follow-list-empty">${icon('users')}<p>${kind === 'following' ? 'لا توجد حسابات تتابعها حتى الآن.' : 'لا يوجد متابعون حتى الآن.'}</p></div>`;
+  } else {
+    content = `<ul class="follow-list-rows" aria-live="polite">${people.map(person => `<li class="follow-list-person">${avatar(person.photoURL, person.name, 'follow-list-avatar')}<strong>${esc(person.name)}</strong></li>`).join('')}</ul>`;
+  }
+  const count = isOwnList && people ? `<small>${people.length} حساب</small>` : '';
+  return `<div class="follow-list-page"><header class="follow-list-header"><button type="button" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><div><h1>${esc(title)}</h1>${count}</div></header><main class="follow-list-content">${content}</main></div>`;
 }
 
 const chatEmojiCategories = [
@@ -1215,6 +1250,7 @@ const pageRenderers = {
   more: morePage,
   'profile-detail': () => profilePage(false),
   'public-profile': () => profilePage(true),
+  'follow-list': followListPage,
   chatroom: chatroomPage,
   grouproom: groupRoomPage,
   'group-members': groupMembersPage,
@@ -1247,6 +1283,27 @@ function ensureFollowCounts(uid) {
     console.warn('Could not load Firebase follow counts:', error?.code || error?.message);
     if (isFollowCountVisible(targetUid)) render(false);
   });
+}
+async function loadFollowListPage() {
+  const uid = String(state.authUser?.uid || '').trim();
+  if (!uid || state.followListUid !== uid) return;
+  const kind = state.followListKind === 'following' ? 'following' : 'followers';
+  const requestId = ++state.followListRequest;
+  state.followListLoading = true;
+  state.followListError = '';
+  try {
+    const people = await loadOwnFollowList(uid, kind);
+    if (state.followListRequest !== requestId || state.authUser?.uid !== uid || state.followListUid !== uid || state.followListKind !== kind) return;
+    state.followListPeople = people;
+  } catch (error) {
+    if (state.followListRequest !== requestId || state.authUser?.uid !== uid || state.followListUid !== uid) return;
+    state.followListError = error?.code || error?.message || 'unknown-error';
+    console.warn('Could not load Firebase follow list:', state.followListError);
+  } finally {
+    if (state.followListRequest !== requestId) return;
+    state.followListLoading = false;
+    if (state.page === 'follow-list') render(false);
+  }
 }
 function refreshFollowCounts(...uids) {
   for (const uid of new Set(uids.map(value => String(value || '').trim()).filter(Boolean))) {
@@ -1374,6 +1431,22 @@ function openOwnProfile() {
   refreshFollowCounts(state.authUser?.uid);
   render(true);
 }
+function openFollowList(kind) {
+  const targetUid = state.page === 'public-profile'
+    ? String(state.targetUser?.uid || '').trim()
+    : String(state.authUser?.uid || '').trim();
+  state.returnPage = state.page;
+  state.followListRequest += 1;
+  state.followListUid = targetUid;
+  state.followListKind = kind === 'following' ? 'following' : 'followers';
+  state.followListPeople = null;
+  state.followListLoading = targetUid !== '' && targetUid === state.authUser?.uid;
+  state.followListError = '';
+  state.modal = null;
+  state.page = 'follow-list';
+  if (state.followListLoading) void loadFollowListPage();
+  render(true);
+}
 function openPublicProfile(name) {
   const requestedName = String(name || '').trim();
   if (requestedName === currentAccountName()) return openOwnProfile();
@@ -1421,6 +1494,7 @@ function openPublicProfileByUid(uid, { incoming = false } = {}) {
   });
 }
 function backFromDetail() {
+  if (state.page === 'follow-list') clearFollowList();
   if (state.page === 'admin') {
     state.remoteCatalogLoaded = false;
     state.remoteCatalogLoading = false;
@@ -2470,6 +2544,12 @@ function handleAction(action, button) {
   const id = button.dataset.id;
   switch (action) {
     case 'navigate': navigate(button.dataset.page); break;
+    case 'open-follow-list': openFollowList(button.dataset.kind); break;
+    case 'refresh-follow-list':
+      if (state.page !== 'follow-list' || state.followListUid !== state.authUser?.uid) return toast('قائمة المتابعة غير متاحة لهذا الحساب.');
+      void loadFollowListPage();
+      render(false);
+      break;
     case 'refresh-admin-directory':
       if (!canViewAdminAccessDirectory()) return toast('قائمة الصلاحيات متاحة للمدير والمالك فقط.');
       void loadAdminAccessDirectory(true);
@@ -3388,6 +3468,7 @@ onAuthStateChanged(auth, user => {
     document.getElementById('app-shell')?.classList.toggle('light-preview', Boolean(state.appSettings.lightMode));
   } else {
     clearAdminAccessDirectory();
+    clearFollowList();
     if (previousUid) roleBootstrapByUid.delete(previousUid);
     foregroundMessageUnsubscribe?.();
     foregroundMessageUnsubscribe = null;

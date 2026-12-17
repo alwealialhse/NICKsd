@@ -1,7 +1,6 @@
 import {
   collection,
   doc,
-  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -148,16 +147,6 @@ export async function loadPublicGroups() {
 export async function loadFollowCounts(uid) {
   const profileId = String(uid || '').trim();
   if (!profileId || profileId.includes('/')) throw new Error('معرّف الملف الشخصي غير صالح.');
-  if (auth.currentUser?.uid === profileId) {
-    const [followersSnapshot, followingSnapshot] = await Promise.all([
-      getCountFromServer(query(collection(db, 'follows'), where('followingUid', '==', profileId))),
-      getCountFromServer(query(collection(db, 'follows'), where('followerUid', '==', profileId)))
-    ]);
-    return {
-      followers: Math.max(0, followersSnapshot.data().count || 0),
-      following: Math.max(0, followingSnapshot.data().count || 0)
-    };
-  }
   const result = await callFirebaseFunction('getFollowCounts', { targetUid: profileId });
   const followers = Number(result?.followers);
   const following = Number(result?.following);
@@ -166,6 +155,35 @@ export async function loadFollowCounts(uid) {
     followers: Math.max(0, Math.trunc(followers)),
     following: Math.max(0, Math.trunc(following))
   };
+}
+
+export async function loadOwnFollowList(uid, kind = 'followers') {
+  const profileId = String(uid || '').trim();
+  const direction = kind === 'following' ? 'following' : 'followers';
+  if (!profileId || profileId.includes('/')) throw new Error('معرّف الملف الشخصي غير صالح.');
+  if (!auth.currentUser || auth.currentUser.uid !== profileId) throw new Error('قائمة المتابعة متاحة لصاحب الحساب فقط.');
+
+  const queryField = direction === 'followers' ? 'followingUid' : 'followerUid';
+  const memberField = direction === 'followers' ? 'followerUid' : 'followingUid';
+  const relationships = await getDocs(query(collection(db, 'follows'), where(queryField, '==', profileId), limit(500)));
+  const memberUids = [...new Set(relationships.docs
+    .map(snapshot => String(snapshot.data()?.[memberField] || '').trim())
+    .filter(memberUid => memberUid && memberUid !== profileId))];
+
+  return Promise.all(memberUids.map(async memberUid => {
+    try {
+      const profileSnapshot = await getDoc(doc(db, 'users', memberUid));
+      if (!profileSnapshot.exists()) return { name: 'عضو انميسا', photoURL: '' };
+      const profile = profileSnapshot.data();
+      if (profile.visibility === 'private') return { name: 'حساب خاص', photoURL: '' };
+      return {
+        name: String(profile.displayName || '').trim() || 'عضو انميسا',
+        photoURL: String(profile.photoURL || '').trim()
+      };
+    } catch {
+      return { name: 'حساب خاص', photoURL: '' };
+    }
+  }));
 }
 
 export async function loadPublicProfile(uid) {
