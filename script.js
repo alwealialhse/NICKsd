@@ -519,14 +519,23 @@ function renderNav() {
 
 function homePage() {
   const managedStories = getCatalogItems('story');
-  const storyHTML = managedStories.slice(0, 12).map(item => `<button type="button" class="story" data-action="item-detail" data-type="story" data-id="${esc(item.id)}">${avatar(item.img, item.title, 'story-photo')}<span class="story-name">${esc(item.title)}</span></button>`).join('');
+  const storyHTML = managedStories.slice(0, 12).map(item => `<button type="button" class="story" data-action="item-detail" data-type="story" data-id="${esc(item.id)}" aria-label="عرض قصة ${esc(item.title)}">${avatar(item.img, item.title, 'story-photo')}<span class="story-name">${esc(item.title)}</span></button>`).join('');
   const managedGroups = getManagedGroups();
   const homeGroups = managedGroups.slice(0, 3);
   const groupHTML = homeGroups.length
-    ? homeGroups.map((group, index) => `<button class="activity-card" data-action="open-group" data-index="${index}" data-group-id="${esc(group.id || group.name)}">${groupArtwork(group, true)}</button>`).join('')
+    ? homeGroups.map((group, index) => {
+      const groupName = group.name || group.title || 'مجموعة انميسا';
+      const memberCount = group.memberCount ?? group.count ?? group.members;
+      return `<button type="button" class="activity-card" data-action="open-group" data-index="${index}" data-group-id="${esc(group.id || group.name || group.title)}" aria-label="فتح مجموعة ${esc(groupName)}"><span class="activity-card-art">${groupArtwork(group, true)}</span>${memberCount !== undefined && memberCount !== null && memberCount !== '' ? `<span class="activity-card-count">${icon('users')}<b>${esc(memberCount)}</b></span>` : ''}<span class="activity-card-copy"><strong>${esc(groupName)}</strong></span></button>`;
+    }).join('')
     : compactEmptyState('لا توجد مجموعات منشورة بعد.');
   const animeItems = getCatalogItems('anime');
-  const renderPoster = poster => `<button class="poster-card" data-action="item-detail" data-type="anime" data-id="${esc(poster.id || poster.title)}"><div class="poster-image">${poster.img ? `<img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy">` : `<span class="poster-placeholder">${icon('stack')}</span>`}<span class="rating">${poster.rating ?? '—'} ⭐</span></div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${esc(poster.type || 'أنمي')}</b>${poster.year ? ` · ${esc(poster.year)}` : ''}</div></button>`;
+  const renderPoster = poster => {
+    const rating = poster.rating !== undefined && poster.rating !== null && poster.rating !== ''
+      ? `<span class="rating">${esc(poster.rating)} ⭐</span>`
+      : '';
+    return `<button type="button" class="poster-card" data-action="item-detail" data-type="anime" data-id="${esc(poster.id || poster.title)}" aria-label="عرض ${esc(poster.title)}"><div class="poster-image">${poster.img ? `<img src="${ASSET(poster.img)}" alt="${esc(poster.title)}" loading="lazy">` : `<span class="poster-placeholder">${icon('stack')}</span>`}${rating}</div><div class="poster-title">${esc(poster.title)}</div><div class="poster-meta"><b>${esc(poster.type || 'أنمي')}</b>${poster.year ? ` · ${esc(poster.year)}` : ''}</div></button>`;
+  };
   const seasonPosters = animeItems.slice(0, 3);
   const seasonHTML = seasonPosters.length ? seasonPosters.map(renderPoster).join('') : compactEmptyState('لا توجد أعمال منشورة بعد.');
   const managedSeasonShelf = renderManagedSeasonShelf();
@@ -535,72 +544,66 @@ function homePage() {
   const bestHTML = animeList.length ? animeList.map(renderPoster).join('') : compactEmptyState('لا توجد أعمال مطابقة لهذا التصنيف.');
   const characterItems = getCatalogItems('character');
   const charactersHTML = characterItems.length
-    ? characterItems.map((character, index) => `<button class="character-card" data-action="item-detail" data-type="character" data-id="${esc(character.id || index)}"><div class="character-photo">${character.img ? `<img src="${ASSET(character.img)}" alt="${esc(character.title || character.name)}" loading="lazy">` : icon('user')}</div><div class="character-name">${esc(character.title || character.name)}</div></button>`).join('')
+    ? characterItems.map((character, index) => `<button type="button" class="character-card" data-action="item-detail" data-type="character" data-id="${esc(character.id || index)}" aria-label="عرض ${esc(character.title || character.name)}"><div class="character-photo">${character.img ? `<img src="${ASSET(character.img)}" alt="${esc(character.title || character.name)}" loading="lazy">` : icon('user')}</div><div class="character-name">${esc(character.title || character.name)}</div></button>`).join('')
     : compactEmptyState('لا توجد شخصيات منشورة بعد.');
   const latestNews = state.remoteCatalog.news[0];
+  const latestNewsImage = latestNews?.imageUrl || latestNews?.image || latestNews?.img || '';
   const featuredNewsMarkup = latestNews
-    ? `<button class="featured-news" data-action="item-detail" data-type="article" data-id="${esc(latestNews.id)}">${latestNews.imageUrl || latestNews.image ? `<img src="${ASSET(latestNews.imageUrl || latestNews.image)}" alt="${esc(latestNews.title)}">` : `<span class="featured-news-placeholder">${icon('review')}<strong>${esc(latestNews.title)}</strong></span>`}</button>`
+    ? `<button type="button" class="featured-news" data-action="item-detail" data-type="article" data-id="${esc(latestNews.id)}" aria-label="فتح الخبر ${esc(latestNews.title)}">${latestNewsImage ? `<img src="${ASSET(latestNewsImage)}" alt="" loading="lazy">` : `<span class="featured-news-placeholder">${icon('review')}</span>`}<span class="featured-news-copy">${latestNews.category ? `<small>${esc(latestNews.category)}</small>` : ''}<strong>${esc(latestNews.title)}</strong></span></button>`
     : compactEmptyState('لا توجد أخبار منشورة بعد.');
   const latestEvent = getManagedEvents()[0];
   const eventMarkup = latestEvent
-    ? `<button class="event-card" data-action="open-event">${latestEvent.image ? `<img src="${ASSET(latestEvent.image)}" alt="${esc(latestEvent.title)}">` : `<span class="event-card-placeholder">${icon('calendarClock')}<strong>${esc(latestEvent.title)}</strong></span>`}</button>`
+    ? `<button type="button" class="event-card" data-action="open-event" aria-label="فتح الفعالية ${esc(latestEvent.title)}">${latestEvent.image ? `<img src="${ASSET(latestEvent.image)}" alt="" loading="lazy">` : `<span class="event-card-placeholder">${icon('calendarClock')}</span>`}<span class="event-card-copy"><strong>${esc(latestEvent.title)}</strong></span></button>`
     : compactEmptyState('لا توجد فعاليات نشطة بعد.');
   const articleItems = getCatalogItems('article').slice(0, 3);
   const articleHTML = articleItems.length
-    ? articleItems.map(article => `<button class="article-card" data-action="open-article" data-id="${esc(article.id)}"><div class="article-image">${article.img ? `<img src="${ASSET(article.img)}" alt="${esc(article.title)}" loading="lazy">` : icon('review')}</div><div class="article-title">${esc(article.title)}</div><div class="article-meta">${esc(article.category || article.date || '')}</div></button>`).join('')
+    ? articleItems.map(article => `<button type="button" class="article-card" data-action="open-article" data-id="${esc(article.id)}" aria-label="فتح المقال ${esc(article.title)}"><div class="article-image">${article.img ? `<img src="${ASSET(article.img)}" alt="" loading="lazy">` : icon('review')}</div><div class="article-title">${esc(article.title)}</div><div class="article-meta">${esc(article.category || article.date || '')}</div></button>`).join('')
     : compactEmptyState('لا توجد مقالات منشورة بعد.');
   const featuredBanner = state.remoteCatalog.home_banners[0] || state.remoteCatalog.promotions[0];
   const featuredBannerCollection = state.remoteCatalog.home_banners[0] ? 'home_banners' : 'promotions';
+  const featuredBannerImage = featuredBanner?.imageUrl || featuredBanner?.image || featuredBanner?.img || '';
   const heroMarkup = featuredBanner
-    ? `<button type="button" class="hero-banner managed-hero" data-action="item-detail" data-type="promotion" data-id="${esc(`${featuredBannerCollection}:${featuredBanner.id}`)}">${featuredBanner.imageUrl ? `<img src="${ASSET(featuredBanner.imageUrl)}" alt="${esc(featuredBanner.title)}">` : `<span class="hero-banner-placeholder">${icon('spark')}</span>`}<span class="managed-hero-copy"><strong>${esc(featuredBanner.title)}</strong>${featuredBanner.description ? `<small>${esc(featuredBanner.description)}</small>` : ''}</span></button>`
+    ? `<button type="button" class="hero-banner managed-hero" data-action="item-detail" data-type="promotion" data-id="${esc(`${featuredBannerCollection}:${featuredBanner.id}`)}" aria-label="عرض ${esc(featuredBanner.title)}">${featuredBannerImage ? `<img src="${ASSET(featuredBannerImage)}" alt="" fetchpriority="high">` : `<span class="hero-banner-placeholder">${icon('spark')}</span>`}<span class="managed-hero-copy"><strong>${esc(featuredBanner.title)}</strong>${featuredBanner.description ? `<small>${esc(featuredBanner.description)}</small>` : ''}</span><span class="hero-pagination" aria-hidden="true"><i class="active"></i></span></button>`
     : `<div class="hero-banner hero-banner-empty" role="status">${icon('spark')}<span>لا يوجد محتوى مميز بعد.</span></div>`;
   const promotions = getCatalogItems('promotion').slice(0, 4);
   const promotionHTML = promotions.length
-    ? promotions.map(item => `<button type="button" class="promotion-card" data-action="item-detail" data-type="promotion" data-id="${esc(item.id)}">${item.img ? `<img src="${ASSET(item.img)}" alt="${esc(item.title)}" loading="lazy">` : `<span class="promotion-placeholder">${icon('spark')}</span>`}<span><strong>${esc(item.title)}</strong><small>${esc(item.description || item.subtitle || '')}</small></span></button>`).join('')
+    ? promotions.map(item => `<button type="button" class="promotion-card" data-action="item-detail" data-type="promotion" data-id="${esc(item.id)}" aria-label="عرض ${esc(item.title)}">${item.img ? `<img src="${ASSET(item.img)}" alt="" loading="lazy">` : `<span class="promotion-placeholder">${icon('spark')}</span>`}<span class="promotion-copy"><strong>${esc(item.title)}</strong>${item.description || item.subtitle ? `<small>${esc(item.description || item.subtitle)}</small>` : ''}</span></button>`).join('')
     : compactEmptyState('لا توجد عروض ترويجية منشورة بعد.');
   const announcementMarkup = state.appConfig.announcement
     ? state.appConfig.announcementUrl
       ? `<button type="button" class="app-announcement" data-action="open-managed-link" data-url="${esc(state.appConfig.announcementUrl)}">${icon('spark')}<span>${esc(state.appConfig.announcement)}</span>${icon('chevron')}</button>`
       : `<aside class="app-announcement" role="status">${icon('spark')}<span>${esc(state.appConfig.announcement)}</span></aside>`
     : '';
+  const homeSection = (className, title, heading, content) => `<section class="home-section ${className}" aria-label="${esc(title)}">${heading}${content}</section>`;
+  const homeHeading = (title, target) => `<div class="section-heading"><h2>${title}</h2><button type="button" class="more-link" data-action="more-item" data-title="${esc(target)}">المزيد</button></div>`;
+
   return `<div class="home-page">
     <header class="home-top">
-      <button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button>
+      <button type="button" class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button>
       <button type="button" class="search-box" data-action="search" aria-label="بحث في التطبيق"><span>بحث</span>${icon('search')}</button>
-      <button class="icon-btn theme-btn" data-action="toggle-theme" aria-label="تغيير المظهر">${icon('moon')}</button>
+      <button type="button" class="icon-btn theme-btn" data-action="toggle-theme" aria-label="تغيير المظهر">${icon('moon')}</button>
     </header>
     ${heroMarkup}
     ${announcementMarkup}
-    <div class="story-row">${storyHTML || compactEmptyState('لا توجد قصص بعد.')}</div>
-    <hr class="section-divider">
-    ${header('أحدث نشاط للمجموعات')}
-    <div class="activity-row">${groupHTML}</div>
-    <hr class="section-divider">
-    ${header('أخبار مميزة')}
-    ${featuredNewsMarkup}
-    <hr class="section-divider">
-    ${header('أحدث الفعاليات النشطة')}
-    ${eventMarkup}
-    <hr class="section-divider">
-    <div class="section-heading"><h2>أحدث الأنميات</h2><button class="more-link" data-action="more-item" data-title="الأنمي">المزيد</button></div>
-    <div class="horizontal-scroll">${seasonHTML}</div>
-    ${managedSeasonShelf}
-    <hr class="section-divider">
-    <div class="section-heading"><h2>أفضل الأنميات</h2><div class="segment-control">${['الكل','مستمر','قادم'].map(filter => `<button class="${state.homeAnimeFilter === filter ? 'active' : ''}" data-action="home-filter" data-filter="${filter}">${filter}</button>`).join('')}</div><button class="more-link" data-action="more-item" data-title="الأنمي">المزيد</button></div>
-    <div class="horizontal-scroll">${bestHTML}</div>
-    <hr class="section-divider">
-    <div class="section-heading"><h2>الشخصيات الأكثر إعجابًا</h2><button class="more-link" data-action="more-item" data-title="الشخصيات">عرض الكل</button></div>
-    <div class="horizontal-scroll">${charactersHTML}</div>
-    <hr class="section-divider">
-    ${header('أحدث العروض الترويجية')}
-    <div class="horizontal-scroll">${promotionHTML}</div>
-    <hr class="section-divider">
-    ${header('أحدث المقالات')}
-    <div class="horizontal-scroll">${articleHTML}</div>
-    <div style="height:22px"></div>
+    <div class="story-row" role="region" aria-label="القصص">${storyHTML || compactEmptyState('لا توجد قصص بعد.')}</div>
+    ${homeSection('home-section-groups', 'أحدث نشاط للمجموعات', header('أحدث نشاط للمجموعات'), `<div class="activity-row">${groupHTML}</div>`)}
+    ${homeSection('home-section-news', 'أخبار مميزة', header('أخبار مميزة'), `<div class="home-featured-content">${featuredNewsMarkup}</div>`)}
+    ${homeSection('home-section-events', 'أحدث الفعاليات النشطة', header('أحدث الفعاليات النشطة'), `<div class="home-event-content">${eventMarkup}</div>`)}
+    <section class="home-section home-section-latest-anime" aria-label="أحدث الأنميات">
+      ${homeHeading('أحدث الأنميات', 'الأنمي')}
+      <div class="horizontal-scroll">${seasonHTML}</div>
+      ${managedSeasonShelf}
+    </section>
+    <section class="home-section home-section-ranked-anime" aria-label="أفضل الأنميات">
+      <div class="section-heading home-ranked-heading"><h2>أفضل الأنميات</h2><div class="segment-control">${['الكل','مستمر','قادم'].map(filter => `<button type="button" class="${state.homeAnimeFilter === filter ? 'active' : ''}" data-action="home-filter" data-filter="${filter}" aria-pressed="${state.homeAnimeFilter === filter}">${filter}</button>`).join('')}</div><button type="button" class="more-link" data-action="more-item" data-title="الأنمي">المزيد</button></div>
+      <div class="horizontal-scroll">${bestHTML}</div>
+    </section>
+    ${homeSection('home-section-characters', 'الشخصيات الأكثر إعجابًا', homeHeading('الشخصيات الأكثر إعجابًا', 'الشخصيات'), `<div class="horizontal-scroll">${charactersHTML}</div>`)}
+    ${homeSection('home-section-promotions', 'أحدث العروض الترويجية', homeHeading('أحدث العروض الترويجية', 'العروض الترويجية'), `<div class="horizontal-scroll">${promotionHTML}</div>`)}
+    ${homeSection('home-section-articles', 'أحدث المقالات', homeHeading('أحدث المقالات', 'المقالات'), `<div class="horizontal-scroll">${articleHTML}</div>`)}
+    <div class="home-end-space" aria-hidden="true"></div>
   </div>`;
 }
-
 function communityTabs() {
   const tabs = [
     ['trending','hashtag',''], ['medal','medal',''], ['explore','explore','استكشف'], ['posting','bolt','ينشر الآن'], ['following','following','المتابعة']
