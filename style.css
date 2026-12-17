@@ -151,7 +151,9 @@ img { display: block; max-width: 100%; }
   border:1px solid rgba(255,255,255,.06);
 }
 .home-top .search-box span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
-.home-top .search-box .icon { width:21px; height:21px; }
+.home-top .search-box .icon { width:21px; height:21px; flex:none; color:#aeb5bd; }
+.home-top .search-box { cursor:pointer; transition:border-color .18s ease,background .18s ease,box-shadow .18s ease; }
+.home-top .search-box:hover { border-color:rgba(8,168,225,.22); background:#1c1d1f; }
 .theme-btn { width:50px!important; height:50px!important; background:radial-gradient(circle at 45% 42%,#90eaff 0 23%,#159ce4 48%,#0876c7 68%,#46bedb 100%)!important; color:#bafffb!important; box-shadow:inset 0 0 0 4px rgba(255,255,255,.12),0 0 14px rgba(0,158,226,.18); }
 .hero-banner { margin:12px 12px 0; height:245px; overflow:hidden; border-radius:29px; position:relative; background:#14202a; box-shadow:0 10px 26px rgba(0,0,0,.3); }
 .hero-banner img { width:100%; height:100%; object-fit:cover; object-position:center; }
@@ -1743,3 +1745,31 @@ input:not([type="checkbox"]):not([type="radio"]), textarea, select {
   .home-section-articles .article-card { flex-basis:100%; }
   .promotion-card { flex-basis:78%; }
 }
+
+/* Consistent search affordances across app surfaces. */
+.home-top .search-box:focus-visible {
+  border-color:rgba(8,168,225,.7);
+  box-shadow:0 0 0 3px rgba(8,168,225,.16);
+}
+.chat-search {
+  min-height:44px;
+  padding:0 13px;
+  border:1px solid rgba(255,255,255,.08);
+  border-radius:24px;
+  background:#17191c;
+  transition:border-color .18s ease,box-shadow .18s ease,background .18s ease;
+}
+.chat-search > .icon { width:20px; height:20px; flex:none; color:#a0a6af; }
+.member-search,
+.group-member-search,
+.compose-link-search { transition:border-color .18s ease,box-shadow .18s ease,background .18s ease; }
+.member-search { border:1px solid rgba(255,255,255,.07); }
+.group-member-search { border:1px solid rgba(255,255,255,.07); }
+.chat-search:focus-within,
+.member-search:focus-within,
+.group-member-search:focus-within,
+.compose-link-search:focus-within {
+  border-color:rgba(8,168,225,.62);
+  box-shadow:0 0 0 2px rgba(8,168,225,.13);
+}
+.hero-banner-empty > .icon { width:44px; height:44px; flex:none; }
