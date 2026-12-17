@@ -8,6 +8,13 @@ const { getMessaging } = require('firebase-admin/messaging');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const { HttpsError, onCall } = require('firebase-functions/v2/https');
 const { ASSIGNABLE_ROLES, ROLES, isDesignatedOwnerIdentity, mergeRoleClaim, canAssignRole, canModerateContent, canViewProfileFollowData, shouldExposeFollowListMember } = require('./policy');
+const {
+  INITIAL_WALLET_GRANT,
+  MAX_WALLET_BALANCE,
+  OWNER_INITIAL_GRANT_TRANSACTION_ID,
+  shouldApplyInitialWalletGrant,
+  isValidWalletBalance
+} = require('./wallet-policy');
 
 initializeApp();
 setGlobalOptions({ region: 'us-central1', maxInstances: 20 });
@@ -380,6 +387,206 @@ exports.setUserDisabled = onCall(async request => {
 });
 
 const MEMBER_ROLES = ['member', 'moderator', 'admin', 'owner'];
+const GROUP_CREATION_COST = 20;
+
+function walletBalanceFromSnapshot(snapshot) {
+  const storedBalance = snapshot.exists ? snapshot.data()?.balance : 0;
+  const balance = storedBalance === undefined ? 0 : storedBalance;
+  if (!isValidWalletBalance(balance, MAX_WALLET_BALANCE)) error('failed-precondition', 'بيانات رصيد المحفظة غير صالحة؛ تواصل مع الدعم.');
+  return balance;
+}
+
+function walletBalanceAfter(walletSnapshot, balance, timestamp, extra = {}) {
+  return {
+    balance,
+    schemaVersion: 1,
+    createdAt: walletSnapshot.exists ? walletSnapshot.data()?.createdAt || timestamp : timestamp,
+    updatedAt: timestamp,
+    ...extra
+  };
+}
+
+function groupSummary(groupId, data) {
+  return {
+    id: groupId,
+    title: String(data.title || ''),
+    description: String(data.description || ''),
+    status: data.status || 'published',
+    privacy: data.privacy || 'public',
+    staffOnly: data.staffOnly === true,
+    memberCount: Number(data.memberCount) || 1,
+    count: Number(data.memberCount) || 1,
+    ownerUid: String(data.ownerUid || data.createdByUid || ''),
+    createdByUid: String(data.createdByUid || '')
+  };
+}
+
+exports.getWallet = onCall(async request => {
+  const uid = requireAuth(request);
+  const account = await auth.getUser(uid);
+  if (account.disabled) error('permission-denied', 'تم تعطيل هذا الحساب.');
+
+  const walletRef = db.collection('wallets').doc(uid);
+  const grantRef = walletRef.collection('transactions').doc(OWNER_INITIAL_GRANT_TRANSACTION_ID);
+  const walletResult = await db.runTransaction(async transaction => {
+    const [walletSnapshot, grantSnapshot] = await Promise.all([
+      transaction.get(walletRef), transaction.get(grantRef)
+    ]);
+    const currentBalance = walletBalanceFromSnapshot(walletSnapshot);
+    const grantApplied = shouldApplyInitialWalletGrant(
+      account,
+      request.auth.token,
+      walletSnapshot.data(),
+      grantSnapshot.exists,
+      OWNER_EMAIL
+    );
+    const nextBalance = currentBalance + (grantApplied ? INITIAL_WALLET_GRANT : 0);
+    if (!isValidWalletBalance(nextBalance, MAX_WALLET_BALANCE)) error('failed-precondition', 'تعذر إضافة الرصيد بسبب تجاوز الحد المسموح.');
+
+    const timestamp = FieldValue.serverTimestamp();
+    const needsInitialization = !walletSnapshot.exists || walletSnapshot.data()?.balance === undefined;
+    if (needsInitialization || grantApplied) {
+      transaction.set(walletRef, walletBalanceAfter(walletSnapshot, nextBalance, timestamp, grantApplied
+        ? { initialGrantApplied: true, initialGrantAppliedAt: timestamp }
+        : {}), { merge: true });
+    }
+    if (grantApplied) {
+      transaction.create(grantRef, {
+        type: 'grant',
+        amount: INITIAL_WALLET_GRANT,
+        balanceBefore: currentBalance,
+        balanceAfter: nextBalance,
+        reason: 'designated-owner-initial-credit',
+        createdBy: 'system',
+        createdAt: timestamp
+      });
+    }
+    return { balance: nextBalance, granted: grantApplied };
+  });
+
+  const purchaseSnapshot = await walletRef.collection('purchases').limit(500).get();
+  return {
+    ...walletResult,
+    purchasedItemIds: purchaseSnapshot.docs.map(document => document.id)
+  };
+});
+
+exports.purchaseStoreItem = onCall(async request => {
+  const actor = await getActor(request, MEMBER_ROLES);
+  const itemId = cleanString(request.data?.itemId, 'itemId', 150, true);
+  if (!/^[A-Za-z0-9_-]{1,150}$/.test(itemId)) error('invalid-argument', 'معرّف العنصر غير صالح.');
+
+  const walletRef = db.collection('wallets').doc(actor.uid);
+  const itemRef = db.collection('store_items').doc(itemId);
+  const purchaseRef = walletRef.collection('purchases').doc(itemId);
+  const transactionRef = walletRef.collection('transactions').doc(`store-item-${itemId}`);
+  return db.runTransaction(async transaction => {
+    const [walletSnapshot, itemSnapshot, purchaseSnapshot] = await Promise.all([
+      transaction.get(walletRef), transaction.get(itemRef), transaction.get(purchaseRef)
+    ]);
+    if (!itemSnapshot.exists || itemSnapshot.data()?.status !== 'published') error('not-found', 'عنصر المتجر غير متاح.');
+    const item = itemSnapshot.data();
+    const cost = item.cost;
+    if (!Number.isSafeInteger(cost) || cost < 0 || cost > 1_000_000) error('failed-precondition', 'سعر عنصر المتجر غير صالح.');
+    const balance = walletBalanceFromSnapshot(walletSnapshot);
+    if (purchaseSnapshot.exists) return { balance, itemId, cost, alreadyOwned: true };
+    if (balance < cost) error('failed-precondition', 'رصيدك لا يكفي لشراء هذا العنصر.');
+
+    const nextBalance = balance - cost;
+    const timestamp = FieldValue.serverTimestamp();
+    transaction.set(walletRef, walletBalanceAfter(walletSnapshot, nextBalance, timestamp), { merge: true });
+    transaction.create(purchaseRef, {
+      itemId,
+      title: String(item.title || '').slice(0, 500),
+      cost,
+      purchasedAt: timestamp
+    });
+    transaction.create(transactionRef, {
+      type: 'store_purchase',
+      amount: -cost,
+      balanceBefore: balance,
+      balanceAfter: nextBalance,
+      referenceId: itemId,
+      createdAt: timestamp
+    });
+    return { balance: nextBalance, itemId, cost, alreadyOwned: false };
+  });
+});
+
+exports.createPaidGroup = onCall(async request => {
+  const actor = await getActor(request, MEMBER_ROLES);
+  const input = request.data || {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some(key => !['name', 'description', 'requestId'].includes(key))) {
+    error('invalid-argument', 'بيانات إنشاء المجموعة غير صالحة.');
+  }
+  const name = cleanString(input.name, 'name', 50, true);
+  const description = cleanString(input.description ?? '', 'description', 1000) || '';
+  const requestId = cleanString(input.requestId, 'requestId', 36, true);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    error('invalid-argument', 'معرّف طلب إنشاء المجموعة غير صالح.');
+  }
+
+  const walletRef = db.collection('wallets').doc(actor.uid);
+  const groupId = crypto.createHash('sha256').update(`${actor.uid}:${requestId}`).digest('hex');
+  const groupRef = db.collection('groups').doc(groupId);
+  const transactionRef = walletRef.collection('transactions').doc(`group-create-${requestId}`);
+  const memberRef = groupRef.collection('members').doc(actor.uid);
+
+  return db.runTransaction(async transaction => {
+    const [walletSnapshot, groupSnapshot, ledgerSnapshot] = await Promise.all([
+      transaction.get(walletRef), transaction.get(groupRef), transaction.get(transactionRef)
+    ]);
+    if (groupSnapshot.exists) {
+      const existingGroup = groupSnapshot.data();
+      if (existingGroup.createdByUid !== actor.uid || existingGroup.creationRequestId !== requestId || !ledgerSnapshot.exists) {
+        error('already-exists', 'تعذر استخدام معرّف طلب إنشاء المجموعة مرة أخرى.');
+      }
+      return {
+        balance: walletBalanceFromSnapshot(walletSnapshot),
+        group: groupSummary(groupId, existingGroup),
+        alreadyCreated: true
+      };
+    }
+    if (ledgerSnapshot.exists) error('failed-precondition', 'تعذر التحقق من سجل خصم تكلفة المجموعة.');
+
+    const balance = walletBalanceFromSnapshot(walletSnapshot);
+    if (balance < GROUP_CREATION_COST) error('failed-precondition', 'تحتاج إلى 20 عملة لإنشاء مجموعة.');
+    const nextBalance = balance - GROUP_CREATION_COST;
+    const timestamp = FieldValue.serverTimestamp();
+    const group = {
+      title: name,
+      description,
+      status: 'published',
+      privacy: 'public',
+      staffOnly: false,
+      memberCount: 1,
+      ownerUid: actor.uid,
+      createdByUid: actor.uid,
+      creationRequestId: requestId,
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+
+    transaction.set(groupRef, group);
+    transaction.create(memberRef, { uid: actor.uid, role: 'owner', joinedAt: timestamp });
+    transaction.set(walletRef, walletBalanceAfter(walletSnapshot, nextBalance, timestamp), { merge: true });
+    transaction.create(transactionRef, {
+      type: 'group_creation',
+      amount: -GROUP_CREATION_COST,
+      balanceBefore: balance,
+      balanceAfter: nextBalance,
+      referenceId: groupId,
+      createdAt: timestamp
+    });
+
+    return {
+      balance: nextBalance,
+      group: groupSummary(groupId, group),
+      alreadyCreated: false
+    };
+  });
+});
 
 exports.updateUserProfile = onCall(async request => {
   const uid = await getActor(request, MEMBER_ROLES).then(actor => actor.uid);
