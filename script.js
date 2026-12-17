@@ -119,6 +119,9 @@ const state = {
   following: new Set(),
   followed: new Set(),
   modal: null,
+  notificationScope: 'all',
+  notificationCategory: 'general',
+  notificationMenuOpen: false,
   targetUser: null,
   currentGroup: 0,
   currentChat: null,
@@ -355,6 +358,9 @@ function resetUserData() {
   state.profileCoverBusy = false;
   state.profileCoverDrag = null;
   state.appSettings = { notifications: false, privateProfile: false, compactMotion: false, lightMode: false };
+  state.notificationScope = 'all';
+  state.notificationCategory = 'general';
+  state.notificationMenuOpen = false;
   state.language = 'English';
   state.chatMuted = new Set();
   state.chatBlocked = new Set();
@@ -443,6 +449,9 @@ const iconPaths = {
 function icon(name, className = '') {
   const classes = className ? `icon ${className}` : 'icon';
   return `<svg class="${classes}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.star}</svg>`;
+}
+function notificationBellButton(className = 'icon-btn') {
+  return `<button type="button" class="${esc(className)}" data-action="notifications" aria-label="الإشعارات" aria-haspopup="dialog" title="الإشعارات">${icon('bell')}</button>`;
 }
 function esc(value = '') {
   return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -756,7 +765,7 @@ function homePage() {
 
   return `<div class="home-page">
     <header class="home-top">
-      <button type="button" class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button>
+      ${notificationBellButton()}
       <button type="button" class="search-box" data-action="search" aria-label="بحث في التطبيق"><span>بحث</span>${icon('search')}</button>
       <button type="button" class="icon-btn theme-btn" data-action="toggle-theme" aria-label="تغيير المظهر">${icon('moon')}</button>
     </header>
@@ -1010,7 +1019,7 @@ function morePage() {
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
     <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
-    <div class="profile-stats"><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="followers"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="following"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
+    <div class="profile-stats"><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="followers"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button type="button" class="profile-stat" data-action="open-follow-list" data-kind="following"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button>${notificationBellButton()}</div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
     <div class="manufacture-grid">${catHTML}</div>
@@ -2083,6 +2092,7 @@ function renderModal() {
   const root = document.getElementById('modal-root');
   if (!state.modal) { root.innerHTML = ''; return; }
   const { type } = state.modal;
+  const notificationCategoryScroll = type === 'notifications' ? root.querySelector('.notification-categories')?.scrollLeft : null;
   let html = '';
   if (type === 'language') {
     const languages = ['English','العربية','Español','Français','日本語','Türkçe'];
@@ -2104,8 +2114,23 @@ function renderModal() {
   } else if (type === 'search') {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>بحث</span><button class="sheet-close" data-action="close-modal" aria-label="إغلاق البحث">×</button></div><label class="member-search">${icon('search')}<input type="search" data-bind="global-search" aria-label="بحث في التطبيق" autocomplete="off" autocapitalize="off" enterkeyhint="search" placeholder="ابحث عن أنمي، شخصيات، مقالات أو أعضاء..."></label><div class="search-results" id="global-search-results" aria-live="polite"></div><div class="more-list" style="padding:4px 0">${[['الأنمي','stack'],['المقالات','review'],['الشخصيات','user'],['الأشخاص','users']].map(([label,ico])=>`<button type="button" class="more-list-item" data-action="more-item" data-title="${label}">${icon(ico)}<span>${label}</span>${icon('chevron','chevron')}</button>`).join('')}</div></section></div>`;
   } else if (type === 'notifications') {
-    const enabled=state.appSettings.notifications;
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet notifications-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>الإشعارات</span><button class="sheet-close" data-action="close-modal" aria-label="إغلاق الإشعارات">×</button></div><div class="notification-empty">${icon('bell')}<strong>لا توجد إشعارات جديدة</strong><span>ستظهر تحديثات نشاطك هنا.</span></div><button type="button" class="settings-row" data-action="setting-toggle" data-setting="notifications" aria-pressed="${enabled}"><span>${icon('bell')}<span><strong>تنبيهات التطبيق</strong><small>${enabled?'الإشعارات مفعّلة على هذا الجهاز':'الإشعارات متوقفة على هذا الجهاز'}</small></span></span><i class="setting-switch ${enabled?'on':''}"></i></button><button type="button" class="more-list-item" data-action="settings">${icon('settings')}<span>إدارة الإعدادات</span>${icon('chevron','chevron')}</button></section></div>`;
+    const categories = [
+      ['general', 'عام'], ['reactions', 'التفاعلات'], ['comments', 'التعليقات'], ['replies', 'الردود'],
+      ['following', 'المتابعة'], ['mentions', 'الإشارات'], ['contributions', 'المساهمات'], ['stars', 'النجوم المستلمة']
+    ];
+    const scopes = [['all', 'الكل'], ['unread', 'غير مقروء']];
+    const scopeMarkup = scopes.map(([id, label]) => {
+      const selected = state.notificationScope === id;
+      return `<button type="button" class="notification-scope-option ${selected ? 'active' : ''}" data-action="notification-scope" data-scope="${id}" aria-pressed="${selected}">${label}</button>`;
+    }).join('');
+    const categoryMarkup = categories.map(([id, label]) => {
+      const selected = state.notificationCategory === id;
+      return `<button type="button" class="notification-category ${selected ? 'active' : ''}" role="tab" aria-selected="${selected}" data-action="notification-category" data-category="${id}">${label}</button>`;
+    }).join('');
+    const actionsMenu = state.notificationMenuOpen
+      ? `<div class="notification-actions-backdrop" data-action="notification-menu-close"><section class="notification-actions-sheet" data-stop role="menu" aria-label="خيارات الإشعارات"><div class="notification-actions-handle" aria-hidden="true"></div><button type="button" class="notification-action-row" data-action="notifications-mark-all-read" role="menuitem">${icon('check')}<span>قراءة جميع الإشعارات</span></button><div class="notification-action-divider" aria-hidden="true"></div><button type="button" class="notification-action-row danger" data-action="notifications-delete-all" role="menuitem">${icon('trash')}<span>حذف جميع الإشعارات</span></button></section></div>`
+      : '';
+    html = `<div class="notification-screen" role="dialog" aria-modal="true" aria-labelledby="notifications-page-title"><header class="notification-header"><button type="button" class="notification-back-button" data-action="close-modal" aria-label="العودة">${icon('arrow')}</button><h1 id="notifications-page-title">الإشعارات</h1><div class="notification-scope-options" role="group" aria-label="تصفية الإشعارات">${scopeMarkup}</div><button type="button" class="notification-menu-button" data-action="notifications-menu" aria-label="خيارات الإشعارات" aria-haspopup="menu" aria-expanded="${state.notificationMenuOpen}" title="خيارات الإشعارات">${icon('moreVertical')}</button></header><nav class="notification-categories" role="tablist" aria-label="تصنيفات الإشعارات">${categoryMarkup}</nav><main class="notification-page-content" aria-live="polite"><div class="notification-empty-state" role="status"><svg class="notification-empty-bell" viewBox="0 0 150 190" aria-hidden="true"><path d="M73 13c-27 0-48 20-54 50l-7 35c-3 16 4 30 17 37-3-8-4-15-2-23l7-37c5-25 20-42 43-51-1-4-2-8-4-11Z"/><path d="M89 29c-25 0-42 18-48 45l-8 40c-4 20 9 37 28 37h52c19 0 32-17 28-37l-8-40c-6-27-23-45-44-45Z"/><path d="M54 156h64c-3 16-17 27-32 27s-29-11-32-27Z"/></svg><p>لا توجد إشعارات.</p></div></main>${actionsMenu}</div>`;
   } else if (type === 'article') {
     const article = getCatalogItems('article').find(item => String(item.id) === String(state.modal.id));
     html = article
@@ -2275,6 +2300,10 @@ function renderModal() {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet"><div class="sheet-handle"></div><div class="sheet-title">${esc(type)}</div></section></div>`;
   }
   root.innerHTML = html;
+  if (type === 'notifications' && Number.isFinite(notificationCategoryScroll)) {
+    const categoryStrip = root.querySelector('.notification-categories');
+    if (categoryStrip) categoryStrip.scrollLeft = notificationCategoryScroll;
+  }
   if (type === 'edit-profile') updateProfileCoverPreview();
 }
 
@@ -2949,7 +2978,44 @@ function handleAction(action, button) {
     case 'open-mentioned-profile': openPublicProfileByUid(button.dataset.uid || ''); break;
     case 'open-shared-object': void openSharedObject(button.dataset.targetType || '', button.dataset.targetId || ''); break;
     case 'close-modal': closeModal(); break;
-    case 'notifications': setModal('notifications'); break;
+    case 'notifications':
+      state.notificationScope = 'all';
+      state.notificationCategory = 'general';
+      state.notificationMenuOpen = false;
+      setModal('notifications');
+      break;
+    case 'notification-scope': {
+      const scope = button.dataset.scope;
+      if (!['all', 'unread'].includes(scope)) break;
+      state.notificationScope = scope;
+      renderModal();
+      break;
+    }
+    case 'notification-category': {
+      const category = button.dataset.category;
+      if (!['general', 'reactions', 'comments', 'replies', 'following', 'mentions', 'contributions', 'stars'].includes(category)) break;
+      state.notificationCategory = category;
+      renderModal();
+      break;
+    }
+    case 'notifications-menu':
+      state.notificationMenuOpen = !state.notificationMenuOpen;
+      renderModal();
+      break;
+    case 'notification-menu-close':
+      state.notificationMenuOpen = false;
+      renderModal();
+      break;
+    case 'notifications-mark-all-read':
+      state.notificationMenuOpen = false;
+      renderModal();
+      toast('لا توجد إشعارات لقراءتها.');
+      break;
+    case 'notifications-delete-all':
+      state.notificationMenuOpen = false;
+      renderModal();
+      toast('لا توجد إشعارات لحذفها.');
+      break;
     case 'search': setModal('search'); focusSearchInput('[data-bind="global-search"]'); break;
     case 'toggle-theme':
       state.appSettings.lightMode=!state.appSettings.lightMode;
@@ -3121,7 +3187,7 @@ document.addEventListener('click', (event) => {
   const target=event.target?.nodeType===1?event.target:event.target?.parentElement;
   let actionable=target?.closest?.('[data-action]')||null;
   // A sheet's backdrop is only dismissible when the backdrop itself was tapped.
-  if(actionable?.classList.contains('modal-backdrop')&&target!==actionable)actionable=null;
+  if(actionable?.matches('.modal-backdrop, .notification-actions-backdrop')&&target!==actionable)actionable=null;
   if(actionable){
     const modifiedLinkClick = actionable.tagName === 'A' && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0);
     if (modifiedLinkClick) return;
