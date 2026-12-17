@@ -7,25 +7,37 @@ const { FieldValue, getFirestore } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const { HttpsError, onCall } = require('firebase-functions/v2/https');
-const { ASSIGNABLE_ROLES, ROLES, canAssignRole, canModerateContent } = require('./policy');
+const { ASSIGNABLE_ROLES, ROLES, isDesignatedOwnerIdentity, mergeRoleClaim, canAssignRole, canModerateContent, canViewProfileFollowData, shouldExposeFollowListMember } = require('./policy');
 
 initializeApp();
 setGlobalOptions({ region: 'us-central1', maxInstances: 20 });
 
 const db = getFirestore();
 const auth = getAuth();
-const OWNER_EMAIL = 'marsmuhmdali@gmail.com';
+const OWNER_EMAIL = 'alwealialhse@gmail.com';
+const PROFILE_STORAGE_BUCKET = 'animesta-60ab4.firebasestorage.app';
 const ownerRef = db.doc('system_settings/project_owner');
 const roleRef = uid => db.doc(`roles/${uid}`);
 const profileRef = uid => db.doc(`users/${uid}`);
-const VALID_CONTENT_COLLECTIONS = new Set(['anime', 'seasons', 'news', 'events', 'groups']);
 const CONTENT_FIELDS = Object.freeze({
   anime: ['title', 'description', 'summary', 'imageUrl', 'status', 'year', 'seasonId', 'genres', 'rating', 'airingStatus'],
+  manga: ['title', 'description', 'summary', 'imageUrl', 'status', 'year', 'genres', 'rating', 'publicationStatus'],
   seasons: ['title', 'description', 'imageUrl', 'status', 'year', 'period', 'startDate', 'endDate'],
-  news: ['title', 'content', 'summary', 'imageUrl', 'status', 'publishedAt'],
+  news: ['title', 'content', 'summary', 'imageUrl', 'status', 'publishedAt', 'category'],
   events: ['title', 'description', 'imageUrl', 'status', 'startsAt', 'endsAt', 'location'],
-  groups: ['title', 'description', 'imageUrl', 'status', 'privacy', 'staffOnly']
+  groups: ['title', 'description', 'imageUrl', 'status', 'privacy', 'staffOnly'],
+  characters: ['title', 'description', 'summary', 'imageUrl', 'status', 'animeTitle', 'role', 'voiceActor'],
+  companies: ['title', 'description', 'summary', 'imageUrl', 'status', 'country', 'website'],
+  people: ['title', 'description', 'summary', 'imageUrl', 'status', 'handle', 'bio', 'category'],
+  quotes: ['title', 'text', 'imageUrl', 'status', 'author', 'source', 'category'],
+  promotions: ['title', 'description', 'imageUrl', 'status', 'targetUrl', 'startsAt', 'endsAt', 'position'],
+  home_banners: ['title', 'description', 'imageUrl', 'status', 'targetUrl', 'position'],
+  stories: ['title', 'description', 'imageUrl', 'status', 'authorName', 'targetUrl', 'endsAt'],
+  staff: ['title', 'description', 'imageUrl', 'status', 'role', 'handle', 'contact'],
+  support_faqs: ['title', 'answer', 'status', 'category', 'order'],
+  store_items: ['title', 'description', 'imageUrl', 'status', 'cost', 'icon']
 });
+const VALID_CONTENT_COLLECTIONS = new Set(Object.keys(CONTENT_FIELDS));
 
 function error(code, message) {
   throw new HttpsError(code, message);
@@ -50,12 +62,30 @@ function cleanString(value, field, maxLength, required = false) {
   return normalized;
 }
 
+function isValidProfileCoverUrl(value, uid) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'firebasestorage.googleapis.com') return false;
+    const objectMarker = `/b/${PROFILE_STORAGE_BUCKET}/o/`;
+    const markerIndex = url.pathname.indexOf(objectMarker);
+    if (markerIndex < 0) return false;
+    const objectPath = decodeURIComponent(url.pathname.slice(markerIndex + objectMarker.length));
+    const ownPrefix = `profiles/${uid}/`;
+    if (!objectPath.startsWith(ownPrefix)) return false;
+    const filename = objectPath.slice(ownPrefix.length);
+    return /^cover-[A-Za-z0-9_-]{8,120}\.jpg$/i.test(filename)
+      && url.searchParams.get('alt') === 'media'
+      && Boolean(url.searchParams.get('token'));
+  } catch { return false; }
+}
+
 async function getActor(request, allowedRoles) {
   const uid = requireAuth(request);
   const [ownerSnap, actorRoleSnap, account] = await Promise.all([ownerRef.get(), roleRef(uid).get(), auth.getUser(uid)]);
   if (account.disabled) error('permission-denied', 'تم تعطيل هذا الحساب.');
   const savedRole = validRole(actorRoleSnap.data()?.role);
-  const storedRole = ownerSnap.exists && ownerSnap.data().uid === uid
+  const configuredOwnerIdentity = isDesignatedOwnerIdentity(account, OWNER_EMAIL);
+  const storedRole = ownerSnap.exists && ownerSnap.data().uid === uid && configuredOwnerIdentity
     ? 'owner'
     : savedRole && savedRole !== 'owner' ? savedRole : 'member';
   const tokenRole = validRole(request.auth.token?.role) || 'member';
@@ -79,10 +109,6 @@ function adminLogData(actor, action, resourceType, resourceId, extra = {}) {
   };
 }
 
-function mergeRoleClaim(user, role) {
-  return { ...(user.customClaims || {}), role };
-}
-
 exports.ensureUserProfile = onCall(async request => {
   const uid = requireAuth(request);
   const account = await auth.getUser(uid);
@@ -93,11 +119,13 @@ exports.ensureUserProfile = onCall(async request => {
   let role = 'member';
   let visibility = 'public';
   let bio;
+  let coverURL = '';
   await db.runTransaction(async transaction => {
     const [ownerSnap, roleSnap, profileSnap] = await Promise.all([
       transaction.get(ownerRef), transaction.get(userRoleRef), transaction.get(userRef)
     ]);
-    if (ownerSnap.exists && ownerSnap.data().uid === uid) {
+    const configuredOwnerIdentity = isDesignatedOwnerIdentity(account, OWNER_EMAIL);
+    if (ownerSnap.exists && ownerSnap.data().uid === uid && configuredOwnerIdentity) {
       role = 'owner';
     } else {
       const savedRole = validRole(roleSnap.data()?.role);
@@ -107,6 +135,7 @@ exports.ensureUserProfile = onCall(async request => {
       ? profileSnap.data().visibility
       : 'public';
     bio = typeof profileSnap.data()?.bio === 'string' ? profileSnap.data().bio : undefined;
+    coverURL = typeof profileSnap.data()?.coverURL === 'string' ? profileSnap.data().coverURL : '';
     const timestamp = FieldValue.serverTimestamp();
     transaction.set(userRoleRef, {
       uid,
@@ -126,10 +155,11 @@ exports.ensureUserProfile = onCall(async request => {
   });
 
   const latestAccount = await auth.getUser(uid);
-  if (latestAccount.customClaims?.role !== role) {
-    await auth.setCustomUserClaims(uid, mergeRoleClaim(latestAccount, role));
+  const roleClaims = mergeRoleClaim(latestAccount, role);
+  if (latestAccount.customClaims?.role !== role || Boolean(latestAccount.customClaims?.projectOwner) !== Boolean(roleClaims.projectOwner)) {
+    await auth.setCustomUserClaims(uid, roleClaims);
   }
-  return { uid, role, visibility, ...(bio === undefined ? {} : { bio }) };
+  return { uid, role, visibility, coverURL, ...(bio === undefined ? {} : { bio }) };
 });
 
 exports.claimProjectOwner = onCall(async request => {
@@ -137,32 +167,33 @@ exports.claimProjectOwner = onCall(async request => {
   const account = await auth.getUser(uid);
   if (account.disabled) error('permission-denied', 'تم تعطيل هذا الحساب.');
   const email = String(account.email || '').trim().toLowerCase();
-  const isGoogle = account.providerData.some(provider => provider.providerId === 'google.com');
-  if (email !== OWNER_EMAIL || !account.emailVerified || !isGoogle) {
-    error('permission-denied', 'يجب تسجيل الدخول بحساب Google الموثق للمالك المحدد.');
+  if (!isDesignatedOwnerIdentity(account, OWNER_EMAIL)) {
+    error('permission-denied', 'يجب تسجيل الدخول بحساب Google موثق بالبريد المحدد للمالك.');
   }
 
-  const existingOwners = await db.collection('roles').where('role', '==', 'owner').limit(2).get();
-  if (existingOwners.docs.some(document => document.id !== uid)) {
-    error('failed-precondition', 'يوجد مالك مسجل مسبقًا. يلزم نقل الملكية من حساب المالك الحالي.');
-  }
-  const [currentOwnerSnap, currentRoleSnap] = await Promise.all([ownerRef.get(), roleRef(uid).get()]);
-  if (currentOwnerSnap.exists && currentOwnerSnap.data().uid === uid && currentRoleSnap.data()?.role === 'owner') {
-    if (account.customClaims?.role !== 'owner') await auth.setCustomUserClaims(uid, mergeRoleClaim(account, 'owner'));
-    return { uid, role: 'owner', claimsUpdated: account.customClaims?.role !== 'owner', alreadyOwner: true };
-  }
-
+  // The configured, verified Google identity is the sole project owner. A prior
+  // bootstrap owner (from older builds) is demoted instead of blocking the
+  // designated owner from recovering access.
+  const existingOwners = await db.collection('roles').where('role', '==', 'owner').limit(20).get();
+  if (existingOwners.size >= 20) error('failed-precondition', 'تعذر تثبيت المالك بسبب سجلات أدوار مالك كثيرة؛ راجع سجلات Firebase يدويًا.');
+  const initialOwnerSnap = await ownerRef.get();
+  const initialOwnerUid = initialOwnerSnap.data()?.uid || '';
+  const ownerUids = new Set(existingOwners.docs.map(document => document.id));
+  if (initialOwnerUid) ownerUids.add(initialOwnerUid);
+  ownerUids.delete(uid);
+  const previousOwnerUids = [...ownerUids];
   const userRoleRef = roleRef(uid);
+  const previousRoleRefs = previousOwnerUids.map(roleRef);
   const logRef = db.collection('admin_logs').doc();
+
   await db.runTransaction(async transaction => {
-    const [ownerSnap, roleSnap, userSnap] = await Promise.all([
-      transaction.get(ownerRef), transaction.get(userRoleRef), transaction.get(profileRef(uid))
-    ]);
-    if (ownerSnap.exists && ownerSnap.data().uid !== uid) {
-      error('failed-precondition', 'تم تثبيت مالك آخر للمشروع؛ لا يمكن تعيين مالك ثانٍ.');
-    }
-    if (roleSnap.exists && roleSnap.data().role === 'owner' && (!ownerSnap.exists || ownerSnap.data().uid !== uid)) {
-      error('failed-precondition', 'توجد رتبة مالك غير مرتبطة بسجل الملكية؛ يلزم تدخل يدوي آمن.');
+    const refs = [ownerRef, userRoleRef, profileRef(uid), ...previousRoleRefs];
+    const snapshots = await Promise.all(refs.map(reference => transaction.get(reference)));
+    const ownerSnap = snapshots[0];
+    const roleSnap = snapshots[1];
+    const userSnap = snapshots[2];
+    if ((ownerSnap.data()?.uid || '') !== initialOwnerUid) {
+      error('aborted', 'تغير سجل مالك المشروع أثناء العملية؛ أعد المحاولة.');
     }
     const timestamp = FieldValue.serverTimestamp();
     transaction.set(ownerRef, {
@@ -171,12 +202,23 @@ exports.claimProjectOwner = onCall(async request => {
       createdAt: ownerSnap.exists ? ownerSnap.data().createdAt || timestamp : timestamp,
       updatedAt: timestamp
     }, { merge: true });
+    for (let index = 0; index < previousOwnerUids.length; index += 1) {
+      const previousRole = snapshots[index + 3];
+      if (previousRole.exists && previousRole.data()?.role !== 'owner') continue;
+      transaction.set(previousRoleRefs[index], {
+        uid: previousOwnerUids[index],
+        role: 'member',
+        createdAt: previousRole.exists ? previousRole.data().createdAt || timestamp : timestamp,
+        updatedAt: timestamp,
+        updatedBy: 'designated-owner-recovery'
+      }, { merge: true });
+    }
     transaction.set(userRoleRef, {
       uid,
       role: 'owner',
       createdAt: roleSnap.exists ? roleSnap.data().createdAt || timestamp : timestamp,
       updatedAt: timestamp,
-      updatedBy: 'owner-bootstrap'
+      updatedBy: 'designated-owner'
     }, { merge: true });
     transaction.set(profileRef(uid), {
       uid,
@@ -189,18 +231,27 @@ exports.claimProjectOwner = onCall(async request => {
     transaction.create(logRef, {
       actorUid: uid,
       actorRole: 'owner',
-      action: 'owner.bootstrap',
+      action: previousOwnerUids.length ? 'owner.designated-recovery' : 'owner.bootstrap',
       resourceType: 'system_settings',
       resourceId: 'project_owner',
-      details: { method: 'verified-google-account', email: OWNER_EMAIL },
+      details: { method: 'verified-google-account', email: OWNER_EMAIL, demotedOwnerUids: previousOwnerUids },
       requestId: crypto.randomUUID(),
       createdAt: timestamp
     });
   });
 
+  for (const previousUid of previousOwnerUids) {
+    const previousAccount = await auth.getUser(previousUid).catch(() => null);
+    if (!previousAccount) continue;
+    const previousClaims = mergeRoleClaim(previousAccount, 'member');
+    if (previousAccount.customClaims?.role !== 'member'
+      || Boolean(previousAccount.customClaims?.projectOwner) !== Boolean(previousClaims.projectOwner)) {
+      await auth.setCustomUserClaims(previousUid, previousClaims);
+    }
+  }
   const latestAccount = await auth.getUser(uid);
   await auth.setCustomUserClaims(uid, mergeRoleClaim(latestAccount, 'owner'));
-  return { uid, role: 'owner', claimsUpdated: true };
+  return { uid, role: 'owner', claimsUpdated: true, previousOwnersDemoted: previousOwnerUids.length };
 });
 
 exports.setUserRole = onCall(async request => {
@@ -213,6 +264,9 @@ exports.setUserRole = onCall(async request => {
   }
   const targetAccount = await auth.getUser(targetUid).catch(() => null);
   if (!targetAccount) error('not-found', 'لم يتم العثور على حساب المستخدم.');
+  if (String(targetAccount.email || '').trim().toLowerCase() === OWNER_EMAIL) {
+    error('permission-denied', 'رتبة المالك المحدد ثابتة ولا تُعدّل من إدارة الرتب.');
+  }
   const targetRoleRef = roleRef(targetUid);
   const logRef = db.collection('admin_logs').doc();
   let previousRole = 'member';
@@ -252,6 +306,9 @@ exports.transferProjectOwner = onCall(async request => {
   const nextOwner = await auth.getUser(nextOwnerUid).catch(() => null);
   if (!nextOwner) error('not-found', 'لم يتم العثور على الحساب الجديد.');
   if (nextOwner.disabled) error('failed-precondition', 'لا يمكن نقل الملكية إلى حساب معطّل.');
+  if (String(nextOwner.email || '').trim().toLowerCase() !== OWNER_EMAIL) {
+    error('permission-denied', `تبقى ملكية المشروع مرتبطة بالحساب المحدد ${OWNER_EMAIL}.`);
+  }
   if (!nextOwner.emailVerified || !nextOwner.providerData.some(provider => provider.providerId === 'google.com')) {
     error('failed-precondition', 'يجب أن يكون الحساب الجديد نشطًا وموثقًا عبر Google.');
   }
@@ -297,6 +354,9 @@ exports.setUserDisabled = onCall(async request => {
     ownerRef.get(), roleRef(targetUid).get(), auth.getUser(targetUid).catch(() => null)
   ]);
   if (!targetAccount) error('not-found', 'لم يتم العثور على حساب المستخدم.');
+  if (String(targetAccount.email || '').trim().toLowerCase() === OWNER_EMAIL) {
+    error('permission-denied', 'لا يمكن تعطيل حساب المالك المحدد.');
+  }
   const targetRole = ownerSnap.exists && ownerSnap.data().uid === targetUid ? 'owner' : validRole(targetRoleSnap.data()?.role) || 'member';
   if (targetRole === 'owner' || (actor.role === 'admin' && ['admin', 'owner'].includes(targetRole))) {
     error('permission-denied', 'لا تسمح صلاحياتك بتعطيل هذا الحساب.');
@@ -326,7 +386,9 @@ exports.updateUserProfile = onCall(async request => {
   const displayName = cleanString(request.data?.displayName, 'displayName', 60, true);
   const bio = cleanString(request.data?.bio || '', 'bio', 180) || '';
   const visibility = request.data?.visibility;
+  const coverURL = cleanString(request.data?.coverURL, 'coverURL', 2048);
   if (visibility !== undefined && !['public', 'private'].includes(visibility)) error('invalid-argument', 'خصوصية الملف الشخصي غير صالحة.');
+  if (coverURL && !isValidProfileCoverUrl(coverURL, uid)) error('invalid-argument', 'رابط غلاف الملف الشخصي غير صالح.');
   const account = await auth.getUser(uid);
   const updatedAccount = displayName !== account.displayName ? await auth.updateUser(uid, { displayName }) : account;
   await profileRef(uid).set({
@@ -334,21 +396,99 @@ exports.updateUserProfile = onCall(async request => {
     displayName,
     photoURL: updatedAccount.photoURL || '',
     bio,
+    ...(coverURL === undefined ? {} : { coverURL }),
     ...(visibility === undefined ? {} : { visibility }),
     updatedAt: FieldValue.serverTimestamp()
   }, { merge: true });
-  return { uid, displayName, bio, ...(visibility === undefined ? {} : { visibility }) };
+  return { uid, displayName, bio, ...(coverURL === undefined ? {} : { coverURL }), ...(visibility === undefined ? {} : { visibility }) };
 });
+
+async function sanitizePostReferences(text, mentionInput, linkInput) {
+  const mentionUids = mentionInput ?? [];
+  if (!Array.isArray(mentionUids) || mentionUids.length > 10) error('invalid-argument', 'يمكن ذكر ما يصل إلى 10 أشخاص في المنشور.');
+  const uniqueMentionUids = [...new Set(mentionUids.map(uid => {
+    const normalized = cleanString(uid, 'mentions', 128, true);
+    if (normalized.includes('/')) error('invalid-argument', 'معرّف الشخص المذكور غير صالح.');
+    return normalized;
+  }))];
+  const mentionSnapshots = uniqueMentionUids.length
+    ? await db.getAll(...uniqueMentionUids.map(profileRef))
+    : [];
+  const mentions = mentionSnapshots.map((snapshot, index) => {
+    if (!snapshot.exists || snapshot.data()?.visibility === 'private') error('permission-denied', 'لا يمكن ذكر ملف شخصي غير متاح للعامة.');
+    const name = String(snapshot.data()?.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا';
+    if (!text.includes(`@${name}`)) error('invalid-argument', 'يجب أن يظهر اسم كل شخص مذكور في نص المنشور.');
+    return { uid: uniqueMentionUids[index], name };
+  });
+
+  const rawLinks = linkInput ?? [];
+  if (!Array.isArray(rawLinks) || rawLinks.length > 5) error('invalid-argument', 'يمكن إضافة ما يصل إلى 5 روابط داخلية للمنشور.');
+  const links = rawLinks.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) error('invalid-argument', 'أحد روابط المنشور غير صالح.');
+    const type = item.type;
+    if (!['profile', 'post', 'group'].includes(type)) error('invalid-argument', 'نوع الرابط الداخلي غير مدعوم.');
+    const id = cleanString(item.id, 'linkId', 150, true);
+    if (id.includes('/')) error('invalid-argument', 'معرّف الرابط الداخلي غير صالح.');
+    return { type, id };
+  });
+  const linkKeys = new Set();
+  for (const link of links) {
+    const key = `${link.type}:${link.id}`;
+    if (linkKeys.has(key)) error('invalid-argument', 'لا يمكن تكرار الرابط نفسه في المنشور.');
+    linkKeys.add(key);
+  }
+  const linkRefs = links.map(link => link.type === 'profile'
+    ? profileRef(link.id)
+    : db.collection(link.type === 'post' ? 'posts' : 'groups').doc(link.id));
+  const linkSnapshots = linkRefs.length ? await db.getAll(...linkRefs) : [];
+  const normalizedLinks = links.map((link, index) => {
+    const snapshot = linkSnapshots[index];
+    if (!snapshot.exists) error('not-found', 'لم يتم العثور على أحد الروابط المضافة.');
+    const data = snapshot.data();
+    if (link.type === 'profile') {
+      if (data.visibility === 'private') error('permission-denied', 'لا يمكن مشاركة رابط ملف شخصي خاص.');
+      return {
+        type: link.type,
+        id: link.id,
+        title: String(data.displayName || 'عضو انميسا').slice(0, 100),
+        subtitle: 'ملف شخصي',
+        imageUrl: String(data.photoURL || '').slice(0, 2048)
+      };
+    }
+    if (link.type === 'post') {
+      if (data.status !== 'published' || data.visibility !== 'public') error('permission-denied', 'لا يمكن مشاركة رابط منشور غير عام.');
+      return {
+        type: link.type,
+        id: link.id,
+        title: String(data.text || 'منشور').trim().replace(/\s+/g, ' ').slice(0, 120) || 'منشور',
+        subtitle: 'منشور عام',
+        imageUrl: ''
+      };
+    }
+    if (data.status !== 'published' || data.privacy !== 'public') error('permission-denied', 'لا يمكن مشاركة رابط مجموعة خاصة أو غير منشورة.');
+    return {
+      type: link.type,
+      id: link.id,
+      title: String(data.title || data.name || 'مجموعة').slice(0, 100),
+      subtitle: String(data.description || data.summary || 'مجموعة عامة').trim().replace(/\s+/g, ' ').slice(0, 160),
+      imageUrl: String(data.imageUrl || '').slice(0, 2048)
+    };
+  });
+  return { mentions, links: normalizedLinks };
+}
 
 exports.createPost = onCall(async request => {
   const actor = await getActor(request, MEMBER_ROLES);
   const text = cleanString(request.data?.text, 'text', 12000, true);
+  const { mentions, links } = await sanitizePostReferences(text, request.data?.mentions, request.data?.links);
   const visibility = 'public';
   const account = await auth.getUser(actor.uid);
   const postRef = db.collection('posts').doc();
   await postRef.create({
     ownerUid: actor.uid,
     text,
+    mentions,
+    links,
     visibility,
     status: 'published',
     likeCount: 0,
@@ -359,15 +499,18 @@ exports.createPost = onCall(async request => {
   return {
     id: postRef.id,
     ownerUid: actor.uid,
-    name: account.displayName || account.email?.split('@')[0] || 'عضو أنميستا',
+    name: account.displayName || account.email?.split('@')[0] || 'عضو انميسا',
     handle: '',
-    avatar: account.photoURL || 'avatar-mazn.webp',
+    avatar: account.photoURL || '',
     text,
+    mentions,
+    links,
     likes: 0,
     comments: 0,
     visibility,
     status: 'published',
     createdAt: new Date().toISOString(),
+    time: 'الآن',
     cloud: true
   };
 });
@@ -402,8 +545,8 @@ exports.addComment = onCall(async request => {
     id: commentRef.id,
     ownerUid: actor.uid,
     postId,
-    name: account.displayName || account.email?.split('@')[0] || 'عضو أنميستا',
-    img: account.photoURL || 'avatar-mazn.webp',
+    name: account.displayName || account.email?.split('@')[0] || 'عضو انميسا',
+    img: account.photoURL || '',
     text,
     createdAt: new Date().toISOString()
   };
@@ -452,6 +595,79 @@ exports.toggleFollow = onCall(async request => {
     else transaction.delete(followRef);
   });
   return { targetUid, following };
+});
+
+exports.getFollowCounts = onCall(async request => {
+  const targetUid = cleanString(request.data?.targetUid, 'targetUid', 128, true);
+  if (targetUid.includes('/')) error('invalid-argument', 'معرّف الملف الشخصي غير صالح.');
+  const profileSnap = await profileRef(targetUid).get();
+  if (!profileSnap.exists) error('not-found', 'لم يتم العثور على الملف الشخصي.');
+
+  const viewerUid = request.auth?.uid || '';
+  if (!canViewProfileFollowData(profileSnap.data().visibility, viewerUid, targetUid)) {
+    error('not-found', 'الملف الشخصي غير متاح للعامة.');
+  }
+  if (viewerUid) {
+    const viewer = await auth.getUser(viewerUid).catch(() => null);
+    if (!viewer || viewer.disabled) error('permission-denied', 'الحساب غير متاح.');
+  }
+
+  const [followersSnapshot, followingSnapshot] = await Promise.all([
+    db.collection('follows').where('followingUid', '==', targetUid).count().get(),
+    db.collection('follows').where('followerUid', '==', targetUid).count().get()
+  ]);
+  return {
+    targetUid,
+    followers: Math.max(0, followersSnapshot.data().count || 0),
+    following: Math.max(0, followingSnapshot.data().count || 0)
+  };
+});
+
+exports.getFollowList = onCall(async request => {
+  const targetUid = cleanString(request.data?.targetUid, 'targetUid', 128, true);
+  const kind = request.data?.kind;
+  if (targetUid.includes('/')) error('invalid-argument', 'معرّف الملف الشخصي غير صالح.');
+  if (!['followers', 'following'].includes(kind)) error('invalid-argument', 'نوع قائمة المتابعة غير صالح.');
+
+  const profileSnap = await profileRef(targetUid).get();
+  if (!profileSnap.exists) error('not-found', 'لم يتم العثور على الملف الشخصي.');
+  const viewerUid = request.auth?.uid || '';
+  if (!canViewProfileFollowData(profileSnap.data().visibility, viewerUid, targetUid)) {
+    error('not-found', 'الملف الشخصي غير متاح للعامة.');
+  }
+  if (viewerUid) {
+    const viewer = await auth.getUser(viewerUid).catch(() => null);
+    if (!viewer || viewer.disabled) error('permission-denied', 'الحساب غير متاح.');
+  }
+
+  const queryField = kind === 'followers' ? 'followingUid' : 'followerUid';
+  const memberField = kind === 'followers' ? 'followerUid' : 'followingUid';
+  const relationshipSnapshot = await db.collection('follows')
+    .where(queryField, '==', targetUid)
+    .limit(500)
+    .get();
+  const memberUids = [...new Set(relationshipSnapshot.docs
+    .map(snapshot => String(snapshot.data()?.[memberField] || '').trim())
+    .filter(memberUid => memberUid && memberUid !== targetUid && !memberUid.includes('/')))];
+  const profileBatches = await Promise.all(Array.from({ length: Math.ceil(memberUids.length / 100) }, (_, index) => {
+    const batch = memberUids.slice(index * 100, (index + 1) * 100);
+    return db.getAll(...batch.map(profileRef));
+  }));
+  const profilesByUid = new Map(profileBatches.flat().map(snapshot => [snapshot.id, snapshot]));
+  const viewerOwnsTarget = viewerUid === targetUid;
+  const people = memberUids.flatMap(memberUid => {
+    const memberSnap = profilesByUid.get(memberUid);
+    if (!memberSnap?.exists) return viewerOwnsTarget ? [{ name: 'عضو انميسا', photoURL: '' }] : [];
+    const member = memberSnap.data();
+    if (!shouldExposeFollowListMember(member.visibility, viewerOwnsTarget)) return [];
+    if (member.visibility === 'private') return [{ name: 'حساب خاص', photoURL: '' }];
+    return [{
+      name: String(member.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا',
+      photoURL: typeof member.photoURL === 'string' ? member.photoURL.slice(0, 2048) : ''
+    }];
+  });
+
+  return { targetUid, kind, people };
 });
 
 exports.createReport = onCall(async request => {
@@ -537,12 +753,16 @@ function sanitizeCatalogData(collectionName, input) {
   for (const key of allowed) {
     if (!(key in input)) continue;
     const value = input[key];
-    if (['title', 'summary', 'description', 'content', 'period', 'startDate', 'endDate', 'publishedAt', 'startsAt', 'endsAt', 'location', 'seasonId'].includes(key)) {
-      const max = key === 'content' || key === 'description' ? 20000 : 500;
+    if (['title', 'summary', 'description', 'content', 'text', 'answer', 'period', 'startDate', 'endDate', 'publishedAt', 'startsAt', 'endsAt', 'location', 'seasonId', 'category', 'role', 'author', 'source', 'handle', 'bio', 'country', 'animeTitle', 'voiceActor', 'authorName', 'position', 'icon', 'contact', 'publicationStatus'].includes(key)) {
+      const max = ['content', 'description', 'text', 'answer', 'bio'].includes(key) ? 20000 : ['summary', 'location', 'contact'].includes(key) ? 4000 : 500;
       data[key] = cleanString(value, key, max, key === 'title');
     } else if (key === 'imageUrl') {
       const url = cleanString(value, key, 2048);
       if (url && !url.startsWith('https://firebasestorage.googleapis.com/')) error('invalid-argument', 'يجب رفع الوسائط إلى Firebase Storage.');
+      if (url) data[key] = url;
+    } else if (key === 'website' || key === 'targetUrl') {
+      const url = cleanString(value, key, 2048);
+      if (url && !/^https:\/\//i.test(url)) error('invalid-argument', 'يجب أن يبدأ الرابط بـ HTTPS.');
       if (url) data[key] = url;
     } else if (key === 'status') {
       if (!['draft', 'published', 'archived'].includes(value)) error('invalid-argument', 'حالة العنصر غير صالحة.');
@@ -558,6 +778,10 @@ function sanitizeCatalogData(collectionName, input) {
       const rating = Number(value);
       if (!Number.isFinite(rating) || rating < 0 || rating > 10) error('invalid-argument', 'التقييم غير صالح.');
       data[key] = rating;
+    } else if (key === 'cost' || key === 'order') {
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < 0 || number > 1000000) error('invalid-argument', `قيمة ${key} غير صالحة.`);
+      data[key] = number;
     } else if (key === 'genres') {
       if (!Array.isArray(value) || value.length > 30 || value.some(item => typeof item !== 'string' || item.length > 80)) error('invalid-argument', 'قائمة التصنيفات غير صالحة.');
       data[key] = value.map(item => item.trim()).filter(Boolean);
@@ -604,6 +828,37 @@ exports.upsertCatalogItem = onCall(async request => {
   return { id: documentId, created };
 });
 
+function sanitizeAppConfig(input, existingValue = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) error('invalid-argument', 'إعدادات الواجهة غير صالحة.');
+  const allowed = new Set(['announcement', 'announcementUrl']);
+  if (Object.keys(input).some(key => !allowed.has(key))) error('invalid-argument', 'يتضمن إعداد الواجهة حقولًا غير مدعومة.');
+  const existing = existingValue && typeof existingValue === 'object' && !Array.isArray(existingValue) ? existingValue : {};
+  const next = { ...existing };
+  if ('announcement' in input) next.announcement = cleanString(input.announcement, 'announcement', 500) || '';
+  if ('announcementUrl' in input) {
+    const url = cleanString(input.announcementUrl, 'announcementUrl', 2048) || '';
+    if (url && !/^https:\/\//i.test(url)) error('invalid-argument', 'يجب أن يبدأ رابط الإعلان بـHTTPS.');
+    next.announcementUrl = url;
+  }
+  if (Buffer.byteLength(JSON.stringify(next), 'utf8') > 20000) error('invalid-argument', 'إعدادات الواجهة أكبر من المسموح.');
+  return next;
+}
+
+exports.getPublicAppConfig = onCall(async request => {
+  const uid = requireAuth(request);
+  const account = await auth.getUser(uid);
+  if (account.disabled) error('permission-denied', 'تم تعطيل هذا الحساب.');
+  const snapshot = await db.doc('system_settings/app_config').get();
+  const value = snapshot.data()?.value || {};
+  const announcementUrl = typeof value.announcementUrl === 'string' && /^https:\/\//i.test(value.announcementUrl)
+    ? value.announcementUrl.slice(0, 2048)
+    : '';
+  return {
+    announcement: typeof value.announcement === 'string' ? value.announcement.slice(0, 500) : '',
+    announcementUrl
+  };
+});
+
 exports.updateSystemSetting = onCall(async request => {
   const actor = await getActor(request, ['owner']);
   const key = cleanString(request.data?.key, 'key', 100, true);
@@ -613,9 +868,12 @@ exports.updateSystemSetting = onCall(async request => {
   const settingRef = db.collection('system_settings').doc(key);
   const logRef = db.collection('admin_logs').doc();
   await db.runTransaction(async transaction => {
-    const [ownerSnap, roleSnap] = await Promise.all([transaction.get(ownerRef), transaction.get(roleRef(actor.uid))]);
+    const [ownerSnap, roleSnap, settingSnap] = await Promise.all([
+      transaction.get(ownerRef), transaction.get(roleRef(actor.uid)), transaction.get(settingRef)
+    ]);
     if (!ownerSnap.exists || ownerSnap.data().uid !== actor.uid || roleSnap.data()?.role !== 'owner') error('permission-denied', 'المالك الوحيد يمكنه تغيير إعدادات النظام.');
-    transaction.set(settingRef, { value, updatedAt: FieldValue.serverTimestamp(), updatedBy: actor.uid }, { merge: true });
+    const nextValue = key === 'app_config' ? sanitizeAppConfig(value, settingSnap.data()?.value) : value;
+    transaction.set(settingRef, { value: nextValue, updatedAt: FieldValue.serverTimestamp(), updatedBy: actor.uid }, { merge: true });
     transaction.create(logRef, adminLogData(actor, 'system.setting.update', 'system_settings', key));
   });
   return { key, updated: true };
@@ -625,7 +883,7 @@ exports.getAdminOverview = onCall(async request => {
   const actor = await getActor(request, ['moderator', 'admin', 'owner']);
   const names = actor.role === 'moderator'
     ? ['reports', 'posts', 'comments']
-    : ['users', 'posts', 'comments', 'reports', 'anime', 'seasons', 'news', 'events', 'groups'];
+    : ['users', 'posts', 'comments', 'reports', ...VALID_CONTENT_COLLECTIONS];
   const entries = await Promise.all(names.map(async name => {
     const result = await db.collection(name).count().get();
     return [name, result.data().count];
@@ -640,18 +898,23 @@ exports.listAdminUsers = onCall(async request => {
   const search = String(request.data?.search || '').trim().toLowerCase();
   const requestedRole = validRole(request.data?.roleFilter);
   const result = await auth.listUsers(pageSize, pageToken);
-  const roleSnaps = result.users.length
-    ? await db.getAll(...result.users.map(user => roleRef(user.uid)))
-    : [];
+  const [roleSnaps, projectOwnerSnap] = await Promise.all([
+    result.users.length ? db.getAll(...result.users.map(user => roleRef(user.uid))) : Promise.resolve([]),
+    ownerRef.get()
+  ]);
+  const projectOwnerUid = projectOwnerSnap.data()?.uid || '';
   const users = result.users.map((user, index) => {
     const roleData = roleSnaps[index]?.data();
+    const isConfiguredOwner = user.uid === projectOwnerUid
+      && String(user.email || '').trim().toLowerCase() === OWNER_EMAIL;
+    const storedRole = validRole(roleData?.role);
     return {
       uid: user.uid,
       email: user.email || '',
       displayName: user.displayName || '',
       photoURL: user.photoURL || '',
       disabled: Boolean(user.disabled),
-      role: validRole(roleData?.role) || 'member',
+      role: isConfiguredOwner ? 'owner' : storedRole && storedRole !== 'owner' ? storedRole : 'member',
       createdAt: user.metadata.creationTime || '',
       lastSignInAt: user.metadata.lastSignInTime || ''
     };

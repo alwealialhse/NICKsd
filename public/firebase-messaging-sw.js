@@ -14,7 +14,7 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 messaging.onBackgroundMessage(payload => {
-  const title = payload.notification?.title || 'Animeista';
+  const title = payload.notification?.title || 'Anmessa';
   const options = {
     body: payload.notification?.body || '',
     icon: '/assets/auth-logo.svg',

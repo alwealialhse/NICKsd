@@ -7,39 +7,53 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, callFirebaseFunction, db, storage } from './firebase.js';
 
+const CONTENT_TABS = [
+  { id: 'anime', label: 'الأنمي' },
+  { id: 'manga', label: 'المانجا' },
+  { id: 'seasons', label: 'المواسم' },
+  { id: 'news', label: 'الأخبار والمقالات' },
+  { id: 'events', label: 'الفعاليات' },
+  { id: 'groups', label: 'المجموعات' },
+  { id: 'characters', label: 'الشخصيات' },
+  { id: 'companies', label: 'الشركات' },
+  { id: 'people', label: 'الأشخاص' },
+  { id: 'quotes', label: 'الاقتباسات' },
+  { id: 'promotions', label: 'العروض' },
+  { id: 'home_banners', label: 'واجهة الرئيسية' },
+  { id: 'stories', label: 'القصص' },
+  { id: 'staff', label: 'طاقم العمل' },
+  { id: 'support_faqs', label: 'الدعم والأسئلة' },
+  { id: 'store_items', label: 'متجر العناصر' }
+];
 const TABS = [
   { id: 'overview', label: 'الرئيسية', roles: ['moderator', 'admin', 'owner'] },
   { id: 'users', label: 'المستخدمون', roles: ['admin', 'owner'] },
-  { id: 'roles', label: 'الرتب', roles: ['admin', 'owner'] },
+  { id: 'roles', label: 'الصلاحيات', roles: ['admin', 'owner'] },
   { id: 'posts', label: 'المنشورات', roles: ['moderator', 'admin', 'owner'] },
   { id: 'comments', label: 'التعليقات', roles: ['moderator', 'admin', 'owner'] },
   { id: 'reports', label: 'البلاغات', roles: ['moderator', 'admin', 'owner'] },
-  { id: 'anime', label: 'الأنمي', roles: ['admin', 'owner'] },
-  { id: 'seasons', label: 'المواسم', roles: ['admin', 'owner'] },
-  { id: 'news', label: 'الأخبار', roles: ['admin', 'owner'] },
-  { id: 'events', label: 'الفعاليات', roles: ['admin', 'owner'] },
-  { id: 'groups', label: 'المجموعات', roles: ['admin', 'owner'] },
+  ...CONTENT_TABS.map(tab => ({ ...tab, roles: ['admin', 'owner'] })),
   { id: 'logs', label: 'سجل العمليات', roles: ['owner'] },
-  { id: 'settings', label: 'النظام', roles: ['owner'] }
+  { id: 'settings', label: 'إعدادات النظام', roles: ['owner'] }
 ];
 const ui = { role: 'member', tab: 'overview', search: '', records: new Map(), mountedRoot: null, loading: false, requestId: 0, searchTimer: null, userPageToken: null, userRows: [] };
-const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-const isAdminSection = section => ['anime', 'seasons', 'news', 'events', 'groups'].includes(section);
+const esc = value => String(value ?? '').replace(/[&<>\"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' })[character]);
+const isAdminSection = section => CONTENT_TABS.some(tab => tab.id === section);
 
-export function adminPageMarkup(role) {
+export function adminPageMarkup(role, initialTab = '') {
   const tabs = TABS.filter(tab => tab.roles.includes(role));
+  if (initialTab && tabs.some(tab => tab.id === initialTab)) ui.tab = initialTab;
   const activeTab = tabs.some(tab => tab.id === ui.tab) ? ui.tab : tabs[0]?.id || 'overview';
   ui.role = role;
   ui.tab = activeTab;
   if (!tabs.length) return `<div class="admin-page"><section class="admin-denied"><h1>لوحة الإدارة</h1><p>لا تملك رتبة إدارية للوصول إلى هذه الصفحة.</p><button data-action="profile-back">رجوع</button></section></div>`;
   return `<div class="admin-page" id="admin-root" data-role="${esc(role)}">
-    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANIMEISTA · FIREBASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
+    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANMESSA · FIREBASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
     <nav class="admin-tabs" aria-label="أقسام لوحة الإدارة">${tabs.map(tab => `<button type="button" class="admin-tab ${tab.id === activeTab ? 'active' : ''}" data-admin-tab="${tab.id}" aria-current="${tab.id === activeTab ? 'page' : 'false'}">${tab.label}</button>`).join('')}</nav>
     <div class="admin-feedback" id="admin-feedback" role="status" aria-live="polite"></div>
     <main class="admin-pane" id="admin-pane" aria-live="polite"><div class="admin-loading">جار تحميل لوحة Firebase…</div></main>
   </div>`;
 }
-
 function roleLabel(role) {
   return ({ owner: 'مالك', admin: 'مدير', moderator: 'مشرف', member: 'عضو', guest: 'زائر' })[role] || 'عضو';
 }
@@ -67,10 +81,11 @@ function accessible(tab) {
   return TABS.find(item => item.id === tab)?.roles.includes(ui.role) || false;
 }
 
-export async function mountAdminPanel(role) {
+export async function mountAdminPanel(role, initialTab = '') {
   const root = document.getElementById('admin-root');
   if (!root || !['owner', 'admin', 'moderator'].includes(role)) return;
   ui.role = role;
+  if (initialTab && accessible(initialTab)) ui.tab = initialTab;
   if (!accessible(ui.tab)) ui.tab = 'overview';
   ui.mountedRoot = root;
   await loadSection();
@@ -82,26 +97,27 @@ async function readCollection(name) {
 }
 
 function renderOverview(data) {
-  const labels = { users: 'المستخدمون', posts: 'المنشورات', comments: 'التعليقات', reports: 'البلاغات', anime: 'الأنميات', seasons: 'المواسم', news: 'الأخبار', events: 'الفعاليات', groups: 'المجموعات' };
+  const labels = { users: 'المستخدمون', posts: 'المنشورات', comments: 'التعليقات', reports: 'البلاغات', anime: 'الأنمي', manga: 'المانجا', seasons: 'المواسم', news: 'الأخبار والمقالات', events: 'الفعاليات', groups: 'المجموعات', characters: 'الشخصيات', companies: 'الشركات', people: 'الأشخاص', quotes: 'الاقتباسات', promotions: 'العروض', home_banners: 'واجهة الرئيسية', stories: 'القصص', staff: 'طاقم العمل', support_faqs: 'الأسئلة الشائعة', store_items: 'متجر العناصر' };
   const cards = Object.entries(data.counts || {}).map(([key, value]) => `<article class="admin-stat"><span>${esc(labels[key] || key)}</span><strong>${Number(value) || 0}</strong></article>`).join('');
   return `<section class="admin-overview"><div class="admin-intro"><span class="admin-shield">✓</span><div><strong>لوحة آمنة بصلاحيات Firebase</strong><small>كل التغييرات الحساسة تمر عبر Cloud Functions وتُسجّل.</small></div></div><div class="admin-stats-grid">${cards || '<p>لا توجد بيانات إحصائية بعد.</p>'}</div><p class="admin-note">الإحصاءات محسوبة من Cloud Firestore، وقد تظهر أصفارًا قبل نقل المحتوى إلى قاعدة البيانات.</p></section>`;
 }
 
-function renderUserRows(users) {
+function renderUserRows(users, rolePicker = false) {
   if (!users.length) return '<div class="admin-empty">لا يوجد مستخدمون مطابقون.</div>';
   return `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>المستخدم</th><th>البريد</th><th>الرتبة</th><th>الحالة</th><th>UID</th><th>إجراء</th></tr></thead><tbody>${users.map(user => {
     const protectedAccount = user.role === 'owner' || user.uid === auth.currentUser?.uid || (ui.role === 'admin' && user.role === 'admin');
     const action = protectedAccount
       ? '<span class="admin-protected">محمي</span>'
-      : `<button type="button" class="admin-small-button ${user.disabled ? '' : 'danger'}" data-admin-action="toggle-user" data-uid="${esc(user.uid)}" data-disabled="${!user.disabled}">${user.disabled ? 'تفعيل' : 'إيقاف'}</button>`;
+      : rolePicker
+        ? `<button type="button" class="admin-small-button" data-admin-action="select-role-user" data-uid="${esc(user.uid)}">منح صلاحية</button>`
+        : `<button type="button" class="admin-small-button ${user.disabled ? '' : 'danger'}" data-admin-action="toggle-user" data-uid="${esc(user.uid)}" data-disabled="${!user.disabled}">${user.disabled ? 'تفعيل' : 'إيقاف'}</button>`;
     return `<tr><td>${esc(user.displayName || 'بدون اسم')}</td><td dir="ltr">${esc(user.email || '—')}</td><td>${esc(roleLabel(user.role))}</td><td>${user.disabled ? 'موقوف' : 'نشط'}</td><td class="admin-uid" dir="ltr">${esc(user.uid)}</td><td>${action}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
 function renderRolePanel(users, canLoadMore = false) {
-  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>إدارة الرتب</h2><p>لا يمكن إنشاء مالك من هذه الواجهة؛ نقل الملكية مخصص للمالك الحالي.</p></div></div><form class="admin-form admin-role-form" data-admin-form="set-role"><label>UID المستخدم<input name="uid" maxlength="128" autocomplete="off" required placeholder="Firebase UID"></label><label>الرتبة المطلوبة<select name="role"><option value="guest">زائر</option><option value="member">عضو</option><option value="moderator">مشرف</option>${ui.role === 'owner' ? '<option value="admin">مدير</option>' : ''}</select></label><button class="admin-primary" type="submit">تحديث الرتبة</button></form>${ui.role === 'owner' ? `<form class="admin-form admin-transfer-form" data-admin-form="transfer-owner"><h3>نقل ملكية المشروع</h3><label>UID المالك الجديد<input name="uid" maxlength="128" autocomplete="off" required placeholder="UID لحساب موثّق"></label><button class="admin-danger-button" type="submit">نقل الملكية</button></form>` : ''}<h3 class="admin-list-title">المستخدمون والرتب</h3>${renderUserRows(users)}${canLoadMore ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : ''}</section>`;
+  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>منح الصلاحيات</h2><p>اختر مستخدمًا من القائمة ثم حدّد رتبته. حساب المالك الثابت ${esc('alwealialhse@gmail.com')} محمي ولا يمكن تغييره أو تعطيله.</p></div></div><form class="admin-form admin-role-form" data-admin-form="set-role"><label>UID المستخدم<input name="uid" maxlength="128" autocomplete="off" required placeholder="Firebase UID"></label><label>الرتبة المطلوبة<select name="role"><option value="guest">زائر</option><option value="member">عضو</option><option value="moderator">مشرف</option>${ui.role === 'owner' ? '<option value="admin">مدير</option>' : ''}</select></label><button class="admin-primary" type="submit">تحديث الصلاحية</button></form>${ui.role === 'owner' ? '<p class="admin-note">المالك الكامل ثابت على البريد المعتمد؛ امنح المديرين أو المشرفين صلاحياتهم من القائمة أدناه.</p>' : ''}<h3 class="admin-list-title">المستخدمون والرتب</h3>${renderUserRows(users, true)}${canLoadMore ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : ''}</section>`;
 }
-
 function safeDate(value) {
   if (!value) return '—';
   if (typeof value.toDate === 'function') return value.toDate().toLocaleString('ar');
@@ -122,7 +138,7 @@ function renderRecords(section, records) {
     const title = esc(recordTitle(record));
     const description = esc(section === 'admin_logs'
       ? `${record.actorRole || ''} · ${record.actorUid || ''} · ${record.resourceType || ''}/${record.resourceId || ''} · ${JSON.stringify(record.details || {})}`
-      : record.description || record.summary || record.content || record.text || '');
+      : record.description || record.summary || record.content || record.text || record.answer || record.handle || '');
     const created = safeDate(record.createdAt || record.updatedAt);
     let actions = '';
     if (section === 'reports') {
@@ -140,25 +156,47 @@ function renderRecords(section, records) {
 function renderContentForm(section, editing = null) {
   const record = editing || {};
   const textArea = (name, label, value, maxLength = 20000) => `<label>${label}<textarea name="${name}" maxlength="${maxLength}">${esc(value || '')}</textarea></label>`;
+  const input = (name, label, value, type = 'text', extra = '') => `<label>${label}<input name="${name}" type="${type}" value="${esc(value ?? '')}" ${extra}></label>`;
+  const description = textArea('description', 'الوصف', record.description || record.summary, 4000);
   let fields = '';
-  if (section === 'anime') {
-    fields = `${textArea('summary','ملخص العمل',record.summary || record.description,4000)}<div class="admin-form-row"><label>السنة<input name="year" type="number" min="1900" max="2200" value="${esc(record.year || '')}"></label><label>معرّف الموسم<input name="seasonId" maxlength="150" value="${esc(record.seasonId || '')}"></label><label>التقييم من 10<input name="rating" type="number" min="0" max="10" step="0.1" value="${esc(record.rating ?? '')}"></label></div><label>حالة العرض<select name="airingStatus"><option value="ongoing" ${!record.airingStatus || record.airingStatus === 'ongoing' ? 'selected' : ''}>مستمر</option><option value="upcoming" ${record.airingStatus === 'upcoming' ? 'selected' : ''}>قادم</option><option value="finished" ${record.airingStatus === 'finished' ? 'selected' : ''}>مكتمل</option></select></label><label>التصنيفات (افصل بينها بفاصلة)<input name="genres" maxlength="2000" value="${esc(Array.isArray(record.genres) ? record.genres.join(', ') : '')}"></label>`;
+  if (section === 'anime' || section === 'manga') {
+    fields = `${textArea('summary','الملخص',record.summary || record.description,4000)}<div class="admin-form-row">${input('year','السنة',record.year,'number','min="1900" max="2200"')}${section === 'anime' ? input('seasonId','معرّف الموسم',record.seasonId,'text','maxlength="150"') : ''}${input('rating','التقييم من 10',record.rating,'number','min="0" max="10" step="0.1"')}</div>${section === 'anime' ? '<label>حالة العرض<select name="airingStatus"><option value="ongoing">مستمر</option><option value="upcoming">قادم</option><option value="finished">مكتمل</option></select></label>' : input('publicationStatus','حالة النشر',record.publicationStatus)}<label>التصنيفات (افصل بينها بفاصلة)<input name="genres" maxlength="2000" value="${esc(Array.isArray(record.genres) ? record.genres.join(', ') : '')}"></label>`;
   } else if (section === 'seasons') {
-    fields = `${textArea('description','الوصف',record.description,4000)}<div class="admin-form-row"><label>السنة<input name="year" type="number" min="1900" max="2200" value="${esc(record.year || '')}"></label><label>الفترة<input name="period" maxlength="80" value="${esc(record.period || '')}" placeholder="مثال: خريف"></label></div><div class="admin-form-row"><label>تاريخ البداية<input name="startDate" type="date" value="${esc(record.startDate || '')}"></label><label>تاريخ النهاية<input name="endDate" type="date" value="${esc(record.endDate || '')}"></label></div>`;
+    fields = `${description}<div class="admin-form-row">${input('year','السنة',record.year,'number','min="1900" max="2200"')}${input('period','الفترة',record.period)}</div><div class="admin-form-row">${input('startDate','تاريخ البداية',record.startDate,'date')}${input('endDate','تاريخ النهاية',record.endDate,'date')}</div>`;
   } else if (section === 'news') {
-    fields = `${textArea('summary','ملخص الخبر',record.summary,4000)}${textArea('content','نص الخبر',record.content || record.description,20000)}<label>تاريخ النشر<input name="publishedAt" type="datetime-local" value="${esc(record.publishedAt || '')}"></label>`;
+    fields = `${textArea('summary','ملخص الخبر',record.summary,4000)}${textArea('content','نص المقال',record.content || record.description,20000)}${input('category','التصنيف',record.category)}${input('publishedAt','تاريخ النشر',record.publishedAt,'datetime-local')}`;
   } else if (section === 'events') {
-    fields = `${textArea('description','وصف الفعالية',record.description,4000)}<div class="admin-form-row"><label>تبدأ في<input name="startsAt" type="datetime-local" value="${esc(record.startsAt || '')}"></label><label>تنتهي في<input name="endsAt" type="datetime-local" value="${esc(record.endsAt || '')}"></label></div><label>الموقع أو رابط المشاركة<input name="location" maxlength="500" value="${esc(record.location || '')}"></label>`;
+    fields = `${description}<div class="admin-form-row">${input('startsAt','تبدأ في',record.startsAt,'datetime-local')}${input('endsAt','تنتهي في',record.endsAt,'datetime-local')}</div>${input('location','الموقع أو رابط المشاركة',record.location)}`;
   } else if (section === 'groups') {
-    fields = `${textArea('description','الوصف',record.description,4000)}<div class="admin-form-row"><label>الخصوصية<select name="privacy"><option value="public" ${record.privacy !== 'private' ? 'selected' : ''}>عامة</option><option value="private" ${record.privacy === 'private' ? 'selected' : ''}>خاصة</option></select></label><label class="admin-checkbox"><input name="staffOnly" type="checkbox" ${record.staffOnly ? 'checked' : ''}> للمشرفين فقط</label></div>`;
+    fields = `${description}<label>الخصوصية<select name="privacy"><option value="public" ${record.privacy !== 'private' ? 'selected' : ''}>عامة</option><option value="private" ${record.privacy === 'private' ? 'selected' : ''}>خاصة</option></select></label><label class="admin-checkbox"><input name="staffOnly" type="checkbox" ${record.staffOnly ? 'checked' : ''}> للمشرفين فقط</label>`;
+  } else if (section === 'characters') {
+    fields = `${description}${input('animeTitle','العمل المرتبط',record.animeTitle)}${input('role','الدور أو الصفة',record.role)}${input('voiceActor','مؤدي الصوت',record.voiceActor)}`;
+  } else if (section === 'companies') {
+    fields = `${description}${input('country','الدولة',record.country)}${input('website','الموقع الرسمي',record.website,'url')}`;
+  } else if (section === 'people') {
+    fields = `${textArea('bio','نبذة',record.bio || record.description,4000)}${input('handle','الحساب أو الاسم المختصر',record.handle)}${input('category','التصنيف',record.category)}`;
+  } else if (section === 'quotes') {
+    fields = `${textArea('text','نص الاقتباس',record.text,2000)}${input('author','القائل',record.author)}${input('source','المصدر أو العمل',record.source)}${input('category','التصنيف',record.category)}`;
+  } else if (['promotions','home_banners'].includes(section)) {
+    fields = `${description}${input('targetUrl','رابط الانتقال (اختياري)',record.targetUrl,'url')}${input('position','ترتيب العرض',record.position,'number','min="0" max="1000000"')}${section === 'promotions' ? `<div class="admin-form-row">${input('startsAt','تبدأ في',record.startsAt,'datetime-local')}${input('endsAt','تنتهي في',record.endsAt,'datetime-local')}</div>` : ''}`;
+  } else if (section === 'stories') {
+    fields = `${description}${input('authorName','اسم صاحب القصة',record.authorName)}${input('targetUrl','رابط القصة أو الملف',record.targetUrl,'url')}${input('endsAt','تنتهي في',record.endsAt,'datetime-local')}`;
+  } else if (section === 'staff') {
+    fields = `${description}${input('role','المسمى الوظيفي',record.role)}${input('handle','الحساب',record.handle)}${input('contact','وسيلة التواصل',record.contact)}`;
+  } else if (section === 'support_faqs') {
+    fields = `${textArea('answer','الإجابة',record.answer || record.description,6000)}${input('category','التصنيف',record.category)}${input('order','ترتيب الظهور',record.order,'number','min="0" max="1000000"')}`;
+  } else if (section === 'store_items') {
+    fields = `${description}<div class="admin-form-row">${input('cost','التكلفة بالعملات',record.cost,'number','min="0" max="1000000"')}${input('icon','اسم الأيقونة',record.icon)}</div>`;
   }
-  return `<section class="admin-content-manager"><div class="admin-section-heading"><div><h2>${record.id ? 'تعديل عنصر' : `إضافة إلى ${esc(section)}`}</h2><p>تُرفع صور الغلاف فقط إلى Firebase Storage، والبيانات إلى Firestore.</p></div></div><form class="admin-form admin-content-form" data-admin-form="catalog" data-collection="${esc(section)}"><label>المعرّف (اختياري)<input name="id" maxlength="150" value="${esc(record.id || '')}" placeholder="يُنشأ تلقائيًا عند تركه فارغًا"></label><label>العنوان<input name="title" maxlength="160" value="${esc(record.title || '')}" required></label>${fields}<label>الحالة<select name="status"><option value="draft" ${record.status === 'draft' ? 'selected' : ''}>مسودة</option><option value="published" ${!record.status || record.status === 'published' ? 'selected' : ''}>منشور</option><option value="archived" ${record.status === 'archived' ? 'selected' : ''}>مؤرشف</option></select></label><label>صورة الغلاف<input name="media" type="file" accept="image/*"><small>الصورة تُرفع إلى Firebase Storage؛ الحد الأقصى 10 ميغابايت.</small></label>${record.imageUrl ? `<p class="admin-media-current">الوسيط الحالي: <a href="${esc(record.imageUrl)}" target="_blank" rel="noopener">معاينة</a></p>` : ''}<button class="admin-primary" type="submit">${record.id ? 'حفظ التغييرات' : 'إضافة عنصر'}</button></form></section>`;
+  const statusOptions = ['draft','published','archived'].map(status => `<option value="${status}" ${record.status === status || (!record.status && status === 'published') ? 'selected' : ''}>${status === 'draft' ? 'مسودة' : status === 'archived' ? 'مؤرشف' : 'منشور'}</option>`).join('');
+  return `<section class="admin-content-manager"><div class="admin-section-heading"><div><h2>${record.id ? 'تعديل عنصر' : `إضافة إلى ${esc(section)}`}</h2><p>تُرفع الصور إلى Firebase Storage، وتُحفظ البيانات المنشورة في Firestore وتظهر في القسم المقابل.</p></div></div><form class="admin-form admin-content-form" data-admin-form="catalog" data-collection="${esc(section)}"><label>المعرّف (اختياري)<input name="id" maxlength="150" value="${esc(record.id || '')}" placeholder="يُنشأ تلقائيًا عند تركه فارغًا"></label><label>العنوان / السؤال<input name="title" maxlength="160" value="${esc(record.title || '')}" required></label>${fields}<label>الحالة<select name="status">${statusOptions}</select></label><label>صورة الغلاف<input name="media" type="file" accept="image/*"><small>اختياري — الحد الأقصى 10 ميغابايت.</small></label>${record.imageUrl ? `<p class="admin-media-current">الوسيط الحالي: <a href="${esc(record.imageUrl)}" target="_blank" rel="noopener">معاينة</a></p>` : ''}<button class="admin-primary" type="submit">${record.id ? 'حفظ التغييرات' : 'إضافة عنصر'}</button></form></section>`;
 }
 
-function renderSettings() {
-  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>إعدادات النظام</h2><p>مالك المشروع فقط. لا يمكن تعديل سجل المالك من هذه الصفحة.</p></div></div><form class="admin-form" data-admin-form="setting"><label>مفتاح الإعداد<input name="key" maxlength="100" required placeholder="مثال: maintenanceMode"></label><label>القيمة بصيغة JSON<textarea name="value" maxlength="20000" required placeholder='مثال: true أو {"enabled":true}'></textarea></label><button class="admin-primary" type="submit">حفظ الإعداد</button></form><p class="admin-note">قد تؤثر إعدادات الموقع على جميع المستخدمين؛ لا تحفظ بيانات اعتماد أو مفاتيح سرية هنا.</p></section>`;
+function renderSettings(config = {}) {
+  const announcement = typeof config.announcement === 'string' ? config.announcement : '';
+  const announcementUrl = typeof config.announcementUrl === 'string' ? config.announcementUrl : '';
+  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>واجهة التطبيق</h2><p>مالك المشروع فقط. يظهر الإعلان المنشور أعلى الصفحة الرئيسية، وتبقى روابطه مقيدة بـHTTPS.</p></div></div><form class="admin-form" data-admin-form="app-config"><label>الإعلان العام<textarea name="announcement" maxlength="500" placeholder="اتركه فارغًا لإخفاء الإعلان">${esc(announcement)}</textarea></label><label>رابط الإعلان (اختياري)<input name="announcementUrl" type="url" maxlength="2048" value="${esc(announcementUrl)}" placeholder="https://…"></label><button class="admin-primary" type="submit">حفظ إعدادات الواجهة</button></form><p class="admin-note">لا يحذف الحفظ أي إعدادات أخرى. لإدارة صفحات المحتوى، استخدم تبويبات المحتوى في لوحة الإدارة.</p></section><section class="admin-section"><div class="admin-section-heading"><div><h2>إعداد متقدم</h2><p>اكتب مفتاحًا وقيمة JSON لتخزين إعداد إضافي؛ لا تحفظ أسرارًا أو بيانات اعتماد.</p></div></div><form class="admin-form" data-admin-form="setting"><label>مفتاح الإعداد<input name="key" maxlength="100" required placeholder="مثال: featureFlag"></label><label>القيمة بصيغة JSON<textarea name="value" maxlength="20000" required placeholder="مثال: true أو {\"enabled\":true}"></textarea></label><button class="admin-primary" type="submit">حفظ الإعداد</button></form></section>`;
 }
-
 function renderNotificationForm() {
   return `<section class="admin-section"><div class="admin-section-heading"><div><h2>إعلان عبر Firebase Cloud Messaging</h2><p>يُرسل فقط إلى الأجهزة التي وافقت على الإشعارات.</p></div></div><form class="admin-form" data-admin-form="notification"><label>العنوان<input name="title" maxlength="120" required></label><label>النص<textarea name="body" maxlength="1500" required></textarea></label><label>الجمهور<select name="audience"><option value="all">الجميع</option><option value="members">الأعضاء</option><option value="moderators">المشرفون</option><option value="admins">المديرون والمالك</option></select></label><button class="admin-primary" type="submit">إرسال الإشعار</button></form></section>`;
 }
@@ -192,7 +230,8 @@ async function loadSection(options = {}) {
     } else if (section === 'settings') {
       const records = await readCollection('system_settings');
       if(!isCurrent())return;
-      pane.innerHTML = `${renderSettings()}${renderRecords('system_settings', records.filter(item => item.id !== 'project_owner'))}`;
+      const appConfig = records.find(item => item.id === 'app_config')?.value || {};
+      pane.innerHTML = `${renderSettings(appConfig)}${renderRecords('system_settings', records.filter(item => !['project_owner', 'app_config'].includes(item.id)))}`;
     } else if (section === 'logs') {
       const records = await readCollection('admin_logs');
       if(!isCurrent())return;
@@ -265,6 +304,15 @@ async function handleAdminClick(button) {
     await loadSection();
     return;
   }
+  if (action === 'select-role-user') {
+    if (!accessible('roles')) return setFeedback('لا تملك صلاحية تعديل الرتب.', true);
+    const field = currentPane()?.querySelector('[data-admin-form="set-role"] input[name="uid"]');
+    if (!field || !button.dataset.uid) return setFeedback('تعذر تحديد حساب المستخدم.', true);
+    field.value = button.dataset.uid;
+    field.focus();
+    setFeedback('تم تحديد المستخدم؛ اختر الرتبة المطلوبة ثم احفظ.');
+    return;
+  }
   if (action === 'toggle-user') {
     const disabled = button.dataset.disabled === 'true';
     if (!window.confirm(disabled ? 'تفعيل هذا الحساب؟' : 'إيقاف الحساب مؤقتًا؟ لن تُحذف بياناته.')) return;
@@ -296,7 +344,7 @@ async function handleAdminClick(button) {
     const pane = currentPane();
     const form = pane?.querySelector('[data-admin-form="catalog"]');
     if (!form) return;
-    for (const field of ['id', 'title', 'summary', 'description', 'content', 'year', 'seasonId', 'rating', 'genres', 'period', 'startDate', 'endDate', 'publishedAt', 'startsAt', 'endsAt', 'location', 'status', 'airingStatus', 'privacy', 'staffOnly']) {
+    for (const field of ['id', 'title', 'summary', 'description', 'content', 'text', 'answer', 'year', 'seasonId', 'rating', 'genres', 'period', 'startDate', 'endDate', 'publishedAt', 'startsAt', 'endsAt', 'location', 'status', 'airingStatus', 'privacy', 'staffOnly', 'publicationStatus', 'category', 'role', 'author', 'source', 'handle', 'bio', 'country', 'animeTitle', 'voiceActor', 'authorName', 'position', 'website', 'targetUrl', 'contact', 'cost', 'order', 'icon']) {
       const input = form.elements.namedItem(field);
       if (!input) continue;
       if (field === 'staffOnly') input.checked = Boolean(record.staffOnly);
@@ -341,11 +389,14 @@ async function handleAdminSubmit(form) {
       const id = String(data.get('id') || '').trim();
       const value = name => String(data.get(name) || '').trim();
       const itemData = { title: value('title'), status: data.get('status') || 'published' };
+      const textFields = ['summary','description','content','text','answer','period','startDate','endDate','publishedAt','startsAt','endsAt','location','seasonId','category','role','author','source','handle','bio','country','animeTitle','voiceActor','authorName','position','website','targetUrl','contact','publicationStatus','icon'];
+      for (const field of textFields) if (data.has(field)) itemData[field] = value(field);
+      for (const field of ['year','rating','cost','order']) if (value(field) !== '') itemData[field] = Number(value(field));
+      if (data.has('genres')) itemData.genres = value('genres').split(',').map(item => item.trim()).filter(Boolean);
       const putText = (name, target = name) => { if (data.has(name)) itemData[target] = value(name); };
       const putNumber = (name, target = name) => { if (value(name) !== '') itemData[target] = Number(value(name)); };
       if (collectionName === 'anime') {
         putText('summary'); putNumber('year'); putText('seasonId'); putNumber('rating'); putText('airingStatus');
-        if (data.has('genres')) itemData.genres = value('genres').split(',').map(item => item.trim()).filter(Boolean);
       } else if (collectionName === 'seasons') {
         putText('description'); putNumber('year'); putText('period'); putText('startDate'); putText('endDate');
       } else if (collectionName === 'news') {
@@ -369,6 +420,16 @@ async function handleAdminSubmit(form) {
       const result = await callFirebaseFunction('upsertCatalogItem', { collection: collectionName, id: id || itemData.__createdId || undefined, data: Object.fromEntries(Object.entries(itemData).filter(([key]) => key !== '__createdId')) });
       form.reset();
       setFeedback(result.created ? 'تمت إضافة العنصر إلى Firestore.' : 'تم حفظ التعديلات.');
+      await loadSection();
+    } else if (action === 'app-config') {
+      await callFirebaseFunction('updateSystemSetting', {
+        key: 'app_config',
+        value: {
+          announcement: String(data.get('announcement') || '').trim(),
+          announcementUrl: String(data.get('announcementUrl') || '').trim()
+        }
+      });
+      setFeedback('تم حفظ إعدادات الواجهة؛ ستظهر في الصفحة الرئيسية عند تحديثها.');
       await loadSection();
     } else if (action === 'setting') {
       let value;

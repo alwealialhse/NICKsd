@@ -108,13 +108,20 @@ export const analyticsReady = isSupported()
 
 export { onAuthStateChanged };
 
-export function signInWithProvider(providerName) {
+export function signInWithProvider(providerName, options = {}) {
   if (providerName !== 'google') {
     const error = new Error('Google is the only supported sign-in provider.');
     error.code = 'auth/operation-not-allowed';
     return Promise.reject(error);
   }
-  return signInWithPopup(auth, new GoogleAuthProvider());
+  const provider = new GoogleAuthProvider();
+  const customParameters = {};
+  if (options.selectAccount) customParameters.prompt = 'select_account';
+  if (typeof options.loginHint === 'string' && options.loginHint.trim()) {
+    customParameters.login_hint = options.loginHint.trim().slice(0, 254);
+  }
+  if (Object.keys(customParameters).length) provider.setCustomParameters(customParameters);
+  return signInWithPopup(auth, provider);
 }
 
 export function signOutCurrentUser() {
