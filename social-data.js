@@ -19,7 +19,7 @@ function asDate(value) {
 
 function formatTime(value) {
   const date = asDate(value);
-  if (!date) return 'الآن';
+  if (!date) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
   if (seconds < 60) return 'الآن';
   if (seconds < 3600) return `قبل ${Math.floor(seconds / 60)} د`;
@@ -34,22 +34,27 @@ async function readPublished(name, groupOnly = false) {
   return snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
 }
 
+export function loadPublicAppConfig() {
+  return callFirebaseFunction('getPublicAppConfig');
+}
+
 export async function loadPublicCatalog() {
-  const [anime, seasons, news, events, groups] = await Promise.all([
-    readPublished('anime'),
-    readPublished('seasons'),
-    readPublished('news'),
-    readPublished('events'),
-    readPublished('groups', true)
-  ]);
+  const names = [
+    'anime', 'manga', 'seasons', 'news', 'events', 'groups', 'characters', 'companies',
+    'people', 'quotes', 'promotions', 'home_banners', 'stories', 'staff', 'support_faqs', 'store_items'
+  ];
+  const collections = await Promise.all(names.map(name => readPublished(name, name === 'groups')));
+  const catalog = Object.fromEntries(names.map((name, index) => [name, collections[index]]));
   const byNewest = (field, rows) => rows.sort((first, second) => (asDate(second[field])?.getTime() || 0) - (asDate(first[field])?.getTime() || 0));
-  return {
-    anime,
-    seasons: seasons.sort((first, second) => Number(second.year || 0) - Number(first.year || 0)),
-    news: byNewest('publishedAt', news),
-    events: byNewest('startsAt', events),
-    groups
-  };
+  catalog.seasons.sort((first, second) => Number(second.year || 0) - Number(first.year || 0));
+  byNewest('publishedAt', catalog.news);
+  byNewest('startsAt', catalog.events);
+  byNewest('startsAt', catalog.promotions);
+  byNewest('endsAt', catalog.stories);
+  for (const name of ['home_banners', 'support_faqs', 'store_items']) {
+    catalog[name].sort((first, second) => Number(first.position ?? first.order ?? 0) - Number(second.position ?? second.order ?? 0));
+  }
+  return catalog;
 }
 
 export async function loadCommunityData() {
@@ -77,11 +82,12 @@ export async function loadCommunityData() {
   const profileMap = new Map(profiles);
   const posts = rows.map(post => {
     const profile = profileMap.get(post.ownerUid) || {};
+    const publicProfile = profile.visibility === 'private' ? {} : profile;
     return {
       ...post,
-      name: profile.displayName || 'عضو أنميستا',
+      name: publicProfile.displayName || 'عضو أنميستا',
       handle: '',
-      avatar: profile.photoURL || 'avatar-mazn.webp',
+      avatar: publicProfile.photoURL || '',
       likes: Math.max(0, Number(post.likeCount) || 0),
       comments: Math.max(0, Number(post.commentCount) || 0),
       time: formatTime(post.createdAt),
@@ -93,6 +99,147 @@ export async function loadCommunityData() {
     likedPostIds: new Set((likeSnapshot?.docs || []).map(snapshot => snapshot.data().postId).filter(Boolean)),
     followedUserIds: new Set((followSnapshot?.docs || []).map(snapshot => snapshot.data().followingUid).filter(Boolean))
   };
+}
+
+function normalizeDirectoryText(value) {
+  return String(value || '').normalize('NFKC').toLocaleLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ');
+}
+
+let publicProfilesCachePromise = null;
+export async function searchPublicProfiles(term = '') {
+  const search = normalizeDirectoryText(String(term || '').replace(/^@/, ''));
+  if (!publicProfilesCachePromise) {
+    publicProfilesCachePromise = getDocs(query(
+      collection(db, 'users'),
+      where('visibility', '==', 'public'),
+      limit(150)
+    )).then(snapshot => snapshot.docs.map(document => {
+      const profile = document.data();
+      return {
+        uid: document.id,
+        name: String(profile.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو أنميستا',
+        avatar: String(profile.photoURL || '')
+      };
+    })).catch(error => {
+      publicProfilesCachePromise = null;
+      throw error;
+    });
+  }
+  const profiles = await publicProfilesCachePromise;
+  return profiles
+    .filter(profile => !search || normalizeDirectoryText(profile.name).includes(search))
+    .sort((first, second) => {
+      const firstName = normalizeDirectoryText(first.name);
+      const secondName = normalizeDirectoryText(second.name);
+      return Number(!firstName.startsWith(search)) - Number(!secondName.startsWith(search))
+        || first.name.localeCompare(second.name, 'ar');
+    })
+    .slice(0, 8);
+}
+
+export async function loadPublicGroups() {
+  return readPublished('groups', true);
+}
+
+export async function loadPublicProfile(uid) {
+  const profileId = String(uid || '').trim();
+  if (!profileId || profileId.includes('/')) return null;
+  const profileSnapshot = await getDoc(doc(db, 'users', profileId));
+  if (!profileSnapshot.exists()) return null;
+  const profile = profileSnapshot.data();
+  if (profile.visibility === 'private') return null;
+  const postSnapshot = await getDocs(query(
+    collection(db, 'posts'),
+    where('ownerUid', '==', profileId),
+    where('status', '==', 'published'),
+    where('visibility', '==', 'public'),
+    orderBy('createdAt', 'desc'),
+    limit(50)
+  ));
+  const posts = postSnapshot.docs.map(document => {
+    const post = document.data();
+    return {
+      ...post,
+      id: document.id,
+      name: profile.displayName || 'عضو أنميستا',
+      handle: '',
+      avatar: profile.photoURL || '',
+      likes: Math.max(0, Number(post.likeCount) || 0),
+      comments: Math.max(0, Number(post.commentCount) || 0),
+      time: formatTime(post.createdAt),
+      cloud: true
+    };
+  });
+  return {
+    uid: profileId,
+    name: profile.displayName || 'عضو أنميستا',
+    avatar: profile.photoURL || '',
+    bio: typeof profile.bio === 'string' ? profile.bio : '',
+    posts
+  };
+}
+
+export async function loadPublicPost(postId) {
+  const id = String(postId || '').trim();
+  if (!id || id.includes('/')) return null;
+  const postSnapshot = await getDoc(doc(db, 'posts', id));
+  if (!postSnapshot.exists()) return null;
+  const post = postSnapshot.data();
+  if (post.status !== 'published' || post.visibility !== 'public') return null;
+  let profile = {};
+  if (post.ownerUid) {
+    try {
+      const profileSnapshot = await getDoc(doc(db, 'users', post.ownerUid));
+      if (profileSnapshot.exists() && profileSnapshot.data().visibility !== 'private') profile = profileSnapshot.data();
+    } catch { /* A post remains publicly readable even if its author profile is private. */ }
+  }
+  return {
+    ...post,
+    id: postSnapshot.id,
+    name: profile.displayName || 'عضو أنميستا',
+    handle: '',
+    avatar: profile.photoURL || '',
+    likes: Math.max(0, Number(post.likeCount) || 0),
+    comments: Math.max(0, Number(post.commentCount) || 0),
+    time: formatTime(post.createdAt),
+    cloud: true
+  };
+}
+
+export async function loadPublicPosts() {
+  const snapshot = await getDocs(query(
+    collection(db, 'posts'),
+    where('status', '==', 'published'),
+    where('visibility', '==', 'public'),
+    orderBy('createdAt', 'desc'),
+    limit(50)
+  ));
+  const rows = snapshot.docs.map(document => ({ id: document.id, ...document.data() }));
+  const ownerIds = [...new Set(rows.map(post => post.ownerUid).filter(Boolean))];
+  const profiles = await Promise.all(ownerIds.map(async uid => {
+    try {
+      const profile = await getDoc(doc(db, 'users', uid));
+      return [uid, profile.exists() ? profile.data() : null];
+    } catch { return [uid, null]; }
+  }));
+  const profileMap = new Map(profiles);
+  return rows.map(post => {
+    const profile = profileMap.get(post.ownerUid) || {};
+    const publicProfile = profile.visibility === 'private' ? {} : profile;
+    return {
+      ...post,
+      name: publicProfile.displayName || 'عضو أنميستا',
+      handle: '',
+      avatar: publicProfile.photoURL || '',
+      likes: Math.max(0, Number(post.likeCount) || 0),
+      comments: Math.max(0, Number(post.commentCount) || 0),
+      time: formatTime(post.createdAt),
+      cloud: true
+    };
+  });
 }
 
 export async function loadPostComments(postId) {
@@ -119,14 +266,19 @@ export async function loadPostComments(postId) {
       return {
         ...comment,
         name: profile.displayName || 'عضو أنميستا',
-        img: profile.photoURL || 'avatar-mazn.webp',
+        img: profile.photoURL || '',
         time: formatTime(comment.createdAt)
       };
     });
 }
 
-export function createCommunityPost(text) {
-  return callFirebaseFunction('createPost', { text: String(text || '').trim(), visibility: 'public' });
+export function createCommunityPost(text, mentions = [], links = []) {
+  return callFirebaseFunction('createPost', {
+    text: String(text || '').trim(),
+    mentions: Array.isArray(mentions) ? mentions.map(String) : [],
+    links: Array.isArray(links) ? links.map(link => ({ type: String(link?.type || ''), id: String(link?.id || '') })) : [],
+    visibility: 'public'
+  });
 }
 
 export function createPostComment(postId, text) {

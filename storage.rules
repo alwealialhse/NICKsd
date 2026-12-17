@@ -7,8 +7,15 @@ service firebase.storage {
           || firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('disabled', false) != true);
     }
     function role() { return signedIn() ? request.auth.token.get('role', 'member') : 'guest'; }
-    function isAdmin() { return signedIn() && role() in ['admin', 'owner']; }
-    function isStaff() { return signedIn() && role() in ['moderator', 'admin', 'owner']; }
+    function isProjectOwner() {
+      return signedIn()
+        && role() == 'owner'
+        && request.auth.token.get('email', '') == 'alwealialhse@gmail.com'
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('projectOwner', false) == true;
+    }
+    function isAdmin() { return signedIn() && (role() == 'admin' || isProjectOwner()); }
+    function isStaff() { return signedIn() && (role() in ['moderator', 'admin'] || isProjectOwner()); }
     function validImage(maxBytes) {
       return request.resource != null
         && request.resource.size < maxBytes
