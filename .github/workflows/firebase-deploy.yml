@@ -94,11 +94,31 @@ jobs:
           echo 'Authenticated read access to the configured Firebase project was verified.'
 
       - name: Deploy Functions, Firestore rules/indexes, and Storage rules
-        run: >-
-          npx --yes firebase-tools@15.40.0 deploy
-          --only functions,firestore:rules,firestore:indexes,storage
-          --project animesta-60ab4
-          --non-interactive
+        shell: bash
+        run: |
+          deploy_log="$RUNNER_TEMP/firebase-deploy.log"
+          set +e
+          npx --yes firebase-tools@15.40.0 deploy \
+            --only functions,firestore:rules,firestore:indexes,storage \
+            --project animesta-60ab4 \
+            --non-interactive >"$deploy_log" 2>&1
+          deploy_status=$?
+          if [[ $deploy_status -ne 0 ]]; then
+            tail -n 80 "$deploy_log"
+            diagnostic="$(grep -Ei 'error|failed|permission|denied|not found|could not|requires|must be' "$deploy_log" | tail -n 8 \
+              | sed -E 's/(AIza[0-9A-Za-z_-]{25,}|ya29\.[0-9A-Za-z._-]+|Bearer [^[:space:]]+|private_key[^[:space:]]*)/[REDACTED]/g' \
+              | tr '\n' ' ' | cut -c1-1500)"
+            if [[ -z "$diagnostic" ]]; then
+              diagnostic="$(tail -n 12 "$deploy_log" | tr '\n' ' ' | cut -c1-1500)"
+            fi
+            diagnostic="${diagnostic//'%'/'%25'}"
+            diagnostic="${diagnostic//$'\r'/'%0D'}"
+            diagnostic="${diagnostic//$'\n'/'%0A'}"
+            echo "::error title=Firebase deployment details::${diagnostic}"
+            printf 'Firebase deployment details (redacted): %s\n' "$diagnostic" >> "$GITHUB_STEP_SUMMARY"
+            exit "$deploy_status"
+          fi
+          cat "$deploy_log"
 
       - name: Verify deployed Cloud Functions
         run: >-
