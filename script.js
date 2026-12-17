@@ -130,6 +130,11 @@ const state = {
   authUser: null,
   userRole: 'guest',
   roleReady: false,
+  adminAccessPeople: null,
+  adminAccessPeopleLoading: false,
+  adminAccessPeopleError: '',
+  adminAccessPeopleUid: '',
+  adminAccessPeopleRequest: 0,
   ownerClaimNotice: '',
   chatDraft: '',
   chatPickerTab: null,
@@ -300,6 +305,7 @@ function restoreUserData(uid) {
   } catch { /* Ignore corrupt local cache and continue with a clean account state. */ }
 }
 function resetUserData() {
+  clearAdminAccessDirectory();
   resetUserCollections();
   resetComposerState();
   state.liked = new Set();
@@ -577,6 +583,16 @@ function canAccessAdminPanel() {
   return state.userRole === 'owner'
     && state.authUser.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL
     && state.authUser.emailVerified === true;
+}
+function canViewAdminAccessDirectory() {
+  return canAccessAdminPanel() && ['admin', 'owner'].includes(state.userRole);
+}
+function clearAdminAccessDirectory() {
+  state.adminAccessPeopleRequest += 1;
+  state.adminAccessPeople = null;
+  state.adminAccessPeopleLoading = false;
+  state.adminAccessPeopleError = '';
+  state.adminAccessPeopleUid = '';
 }
 function header(title, action = '') {
   return `<div class="section-heading"><h2>${title}</h2>${action ? `<button class="more-link" data-action="toast" data-message="${esc(action)}">${action}</button>` : ''}</div>`;
@@ -901,6 +917,62 @@ function listItems(title) {
   const rows = moreLists[title] || [];
   return `<div class="more-list">${rows.map(([label,ico]) => `<button class="more-list-item" data-action="more-item" data-title="${esc(label)}">${icon(ico)}<span>${esc(label)}</span>${icon('chevron','chevron')}</button>`).join('')}</div>`;
 }
+function adminAccessRoleLabel(role) {
+  return ({ owner: 'المالك', admin: 'مدير', moderator: 'مشرف' })[role] || 'صلاحية إدارية';
+}
+function adminAccessDirectoryContent() {
+  if (state.adminAccessPeopleError) {
+    return `<div class="admin-access-error"><p>تعذر تحميل القائمة. تحقق من اتصال Firebase ثم أعد المحاولة.</p><button type="button" data-action="refresh-admin-directory">إعادة المحاولة</button></div>`;
+  }
+  if (!Array.isArray(state.adminAccessPeople)) return '<p class="admin-access-empty">جار تحميل قائمة الصلاحيات…</p>';
+  if (!state.adminAccessPeople.length) return '<p class="admin-access-empty">لا توجد حسابات فعّالة بصلاحية دخول لوحة الإدارة.</p>';
+  return `<ul class="admin-access-list" aria-live="polite">${state.adminAccessPeople.map(person => `<li class="admin-access-person"><strong>${esc(person.name)}</strong><span class="admin-access-role role-${esc(person.role)}">${esc(adminAccessRoleLabel(person.role))}</span></li>`).join('')}</ul>`;
+}
+function adminAccessDirectory() {
+  if (!canViewAdminAccessDirectory()) return '';
+  return `<section class="admin-access-section" aria-labelledby="admin-access-title">
+    <div class="admin-access-heading"><span class="admin-access-icon">${icon('users')}</span><div><h2 id="admin-access-title">أصحاب صلاحية دخول لوحة الإدارة</h2><p>المشرفون والمديرون والمالك. لا تُعرض بيانات الاتصال أو معرّفات الحساب هنا.</p></div><button type="button" class="admin-access-refresh" data-action="refresh-admin-directory" aria-label="تحديث القائمة" title="تحديث القائمة" ${state.adminAccessPeopleLoading ? 'disabled' : ''}>${icon('refresh')}</button></div>
+    ${state.adminAccessPeopleLoading && Array.isArray(state.adminAccessPeople) ? '<p class="admin-access-refreshing">جار تحديث القائمة…</p>' : ''}
+    ${adminAccessDirectoryContent()}
+  </section>`;
+}
+async function loadAdminAccessDirectory(force = false) {
+  if (!canViewAdminAccessDirectory()) return;
+  const uid = state.authUser.uid;
+  if (state.adminAccessPeopleLoading) return;
+  if (!force && state.adminAccessPeopleUid === uid && (Array.isArray(state.adminAccessPeople) || state.adminAccessPeopleError)) return;
+
+  const requestId = ++state.adminAccessPeopleRequest;
+  state.adminAccessPeopleLoading = true;
+  state.adminAccessPeopleError = '';
+  state.adminAccessPeopleUid = uid;
+  try {
+    const people = [];
+    let pageToken;
+    do {
+      const result = await callFirebaseFunction('listAdminUsers', {
+        pageSize: 1000,
+        ...(pageToken ? { pageToken } : {})
+      });
+      if (state.adminAccessPeopleRequest !== requestId || state.authUser?.uid !== uid || !canViewAdminAccessDirectory()) return;
+      for (const user of Array.isArray(result?.users) ? result.users : []) {
+        if (user.disabled || !['moderator', 'admin', 'owner'].includes(user.role)) continue;
+        people.push({ name: String(user.displayName || '').trim() || 'مستخدم بدون اسم', role: user.role });
+      }
+      pageToken = result?.nextPageToken || undefined;
+    } while (pageToken);
+    const order = { owner: 0, admin: 1, moderator: 2 };
+    state.adminAccessPeople = people.sort((first, second) => order[first.role] - order[second.role] || first.name.localeCompare(second.name, 'ar'));
+  } catch (error) {
+    if (state.adminAccessPeopleRequest !== requestId || state.authUser?.uid !== uid) return;
+    state.adminAccessPeopleError = error?.code || error?.message || 'unknown-error';
+    console.warn('Could not load Firebase admin access directory:', state.adminAccessPeopleError);
+  } finally {
+    if (state.adminAccessPeopleRequest !== requestId) return;
+    state.adminAccessPeopleLoading = false;
+    if (state.authUser?.uid === uid && state.page === 'more') render(false);
+  }
+}
 function morePage() {
   const accountName = currentAccountName();
   const accountAvatar = currentAccountAvatar();
@@ -923,7 +995,8 @@ function morePage() {
     ${header('مجتمعي')}${listItems('مجتمعي')}
     <hr class="section-divider">
     ${header('التطبيق')}${listItems('التطبيق')}
-    ${canAccessAdminPanel() ? `<button class="admin-entry-card" data-action="open-admin" aria-label="فتح لوحة الإدارة"><span class="admin-entry-icon">${icon('shieldCheck')}</span><span><strong>لوحة الإدارة</strong><small>الأقسام والإشراف وإدارة النظام</small></span>${icon('chevron','chevron')}</button>` : ''}
+    ${canAccessAdminPanel() ? `<button class="admin-entry-card" data-action="open-admin" aria-label="فتح لوحة الإدارة"><span class="admin-entry-icon">${icon('shieldCheck')}</span><span><strong>فتح لوحة الإدارة</strong><small>إدارة الأقسام والإشراف والصلاحيات</small></span>${icon('chevron','chevron')}</button>` : ''}
+    ${adminAccessDirectory()}
     ${ownerSetupCard}
     <button class="premium-banner" data-action="more-item" data-title="اشتراك بريميوم"><span><strong>اشتراك بريميوم</strong><small>استمتع بامتيازات إضافية قريبًا.</small></span><span class="premium-crown">👑</span></button>
   </div>`;
@@ -1215,6 +1288,7 @@ function render(resetScroll = true) {
     : ['more', 'profile-detail'].includes(state.page) ? state.authUser?.uid : '';
   if (followCountUid) ensureFollowCounts(followCountUid);
   if (state.page === 'admin') void mountAdminPanel(state.userRole);
+  if (state.page === 'more' && canViewAdminAccessDirectory()) void loadAdminAccessDirectory();
   if (needsCommunityData() && state.authUser && !state.cloudPostsLoaded && !state.cloudPostsLoading) {
     const uid = state.authUser.uid;
     state.cloudPostsLoading = true;
@@ -2396,6 +2470,11 @@ function handleAction(action, button) {
   const id = button.dataset.id;
   switch (action) {
     case 'navigate': navigate(button.dataset.page); break;
+    case 'refresh-admin-directory':
+      if (!canViewAdminAccessDirectory()) return toast('قائمة الصلاحيات متاحة للمدير والمالك فقط.');
+      void loadAdminAccessDirectory(true);
+      render(false);
+      break;
     case 'open-admin':
       if (!canAccessAdminPanel()) return toast('لوحة الإدارة متاحة فقط للحسابات المصرّح لها.');
       if (state.page !== 'admin') state.returnPage = state.page;
@@ -3308,6 +3387,7 @@ onAuthStateChanged(auth, user => {
     if (state.page === 'auth' || state.page === 'auth-loading') state.page = 'home';
     document.getElementById('app-shell')?.classList.toggle('light-preview', Boolean(state.appSettings.lightMode));
   } else {
+    clearAdminAccessDirectory();
     if (previousUid) roleBootstrapByUid.delete(previousUid);
     foregroundMessageUnsubscribe?.();
     foregroundMessageUnsubscribe = null;
@@ -3324,6 +3404,7 @@ onAuthStateChanged(auth, user => {
   if (nextUser) {
     void bootstrapFirebaseRole(nextUser).then(role => {
       if (version !== authStateVersion || state.authUser?.uid !== nextUser.uid) return;
+      if (!['admin', 'owner'].includes(role)) clearAdminAccessDirectory();
       state.userRole = role;
       state.roleReady = true;
       if (state.page === 'admin' && !canAccessAdminPanel()) state.page = 'more';
