@@ -393,7 +393,7 @@ async function sanitizePostReferences(text, mentionInput, linkInput) {
     : [];
   const mentions = mentionSnapshots.map((snapshot, index) => {
     if (!snapshot.exists || snapshot.data()?.visibility === 'private') error('permission-denied', 'لا يمكن ذكر ملف شخصي غير متاح للعامة.');
-    const name = String(snapshot.data()?.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو أنميستا';
+    const name = String(snapshot.data()?.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا';
     if (!text.includes(`@${name}`)) error('invalid-argument', 'يجب أن يظهر اسم كل شخص مذكور في نص المنشور.');
     return { uid: uniqueMentionUids[index], name };
   });
@@ -427,7 +427,7 @@ async function sanitizePostReferences(text, mentionInput, linkInput) {
       return {
         type: link.type,
         id: link.id,
-        title: String(data.displayName || 'عضو أنميستا').slice(0, 100),
+        title: String(data.displayName || 'عضو انميسا').slice(0, 100),
         subtitle: 'ملف شخصي',
         imageUrl: String(data.photoURL || '').slice(0, 2048)
       };
@@ -476,7 +476,7 @@ exports.createPost = onCall(async request => {
   return {
     id: postRef.id,
     ownerUid: actor.uid,
-    name: account.displayName || account.email?.split('@')[0] || 'عضو أنميستا',
+    name: account.displayName || account.email?.split('@')[0] || 'عضو انميسا',
     handle: '',
     avatar: account.photoURL || '',
     text,
@@ -522,7 +522,7 @@ exports.addComment = onCall(async request => {
     id: commentRef.id,
     ownerUid: actor.uid,
     postId,
-    name: account.displayName || account.email?.split('@')[0] || 'عضو أنميستا',
+    name: account.displayName || account.email?.split('@')[0] || 'عضو انميسا',
     img: account.photoURL || '',
     text,
     createdAt: new Date().toISOString()

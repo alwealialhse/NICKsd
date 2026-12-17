@@ -48,7 +48,7 @@ export function adminPageMarkup(role, initialTab = '') {
   ui.tab = activeTab;
   if (!tabs.length) return `<div class="admin-page"><section class="admin-denied"><h1>لوحة الإدارة</h1><p>لا تملك رتبة إدارية للوصول إلى هذه الصفحة.</p><button data-action="profile-back">رجوع</button></section></div>`;
   return `<div class="admin-page" id="admin-root" data-role="${esc(role)}">
-    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANIMEISTA · FIREBASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
+    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANMESSA · FIREBASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
     <nav class="admin-tabs" aria-label="أقسام لوحة الإدارة">${tabs.map(tab => `<button type="button" class="admin-tab ${tab.id === activeTab ? 'active' : ''}" data-admin-tab="${tab.id}" aria-current="${tab.id === activeTab ? 'page' : 'false'}">${tab.label}</button>`).join('')}</nav>
     <div class="admin-feedback" id="admin-feedback" role="status" aria-live="polite"></div>
     <main class="admin-pane" id="admin-pane" aria-live="polite"><div class="admin-loading">جار تحميل لوحة Firebase…</div></main>

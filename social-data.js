@@ -85,7 +85,7 @@ export async function loadCommunityData() {
     const publicProfile = profile.visibility === 'private' ? {} : profile;
     return {
       ...post,
-      name: publicProfile.displayName || 'عضو أنميستا',
+      name: publicProfile.displayName || 'عضو انميسا',
       handle: '',
       avatar: publicProfile.photoURL || '',
       likes: Math.max(0, Number(post.likeCount) || 0),
@@ -120,7 +120,7 @@ export async function searchPublicProfiles(term = '') {
       const profile = document.data();
       return {
         uid: document.id,
-        name: String(profile.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو أنميستا',
+        name: String(profile.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا',
         avatar: String(profile.photoURL || '')
       };
     })).catch(error => {
@@ -164,7 +164,7 @@ export async function loadPublicProfile(uid) {
     return {
       ...post,
       id: document.id,
-      name: profile.displayName || 'عضو أنميستا',
+      name: profile.displayName || 'عضو انميسا',
       handle: '',
       avatar: profile.photoURL || '',
       likes: Math.max(0, Number(post.likeCount) || 0),
@@ -175,7 +175,7 @@ export async function loadPublicProfile(uid) {
   });
   return {
     uid: profileId,
-    name: profile.displayName || 'عضو أنميستا',
+    name: profile.displayName || 'عضو انميسا',
     avatar: profile.photoURL || '',
     bio: typeof profile.bio === 'string' ? profile.bio : '',
     posts
@@ -199,7 +199,7 @@ export async function loadPublicPost(postId) {
   return {
     ...post,
     id: postSnapshot.id,
-    name: profile.displayName || 'عضو أنميستا',
+    name: profile.displayName || 'عضو انميسا',
     handle: '',
     avatar: profile.photoURL || '',
     likes: Math.max(0, Number(post.likeCount) || 0),
@@ -231,7 +231,7 @@ export async function loadPublicPosts() {
     const publicProfile = profile.visibility === 'private' ? {} : profile;
     return {
       ...post,
-      name: publicProfile.displayName || 'عضو أنميستا',
+      name: publicProfile.displayName || 'عضو انميسا',
       handle: '',
       avatar: publicProfile.photoURL || '',
       likes: Math.max(0, Number(post.likeCount) || 0),
@@ -265,7 +265,7 @@ export async function loadPostComments(postId) {
       const profile = profileMap.get(comment.ownerUid) || {};
       return {
         ...comment,
-        name: profile.displayName || 'عضو أنميستا',
+        name: profile.displayName || 'عضو انميسا',
         img: profile.photoURL || '',
         time: formatTime(comment.createdAt)
       };

@@ -1,4 +1,4 @@
-/* Animeista — interactive reconstruction from the supplied mobile screenshots. */
+/* Anmessa — interactive app experience. */
 import {
   auth,
   callFirebaseFunction,
@@ -419,7 +419,7 @@ function avatar(src, alt = '', className = 'avatar') {
   return `<img class="${className}" src="${ASSET(src)}" alt="${esc(alt)}" loading="lazy">`;
 }
 function currentAccountName() {
-  return state.authUser?.displayName || state.authUser?.email?.split('@')[0] || 'عضو أنميستا';
+  return state.authUser?.displayName || state.authUser?.email?.split('@')[0] || 'عضو انميسا';
 }
 function currentAccountHandle() {
   return state.authUser?.email || '';
@@ -746,7 +746,7 @@ function reelsPage() {
   const saved = state.savedReels.has(id);
   const likes = Math.max(0, Number(post.likes ?? post.likeCount) || 0) + (liked && !post.cloud ? 1 : 0);
   const comments = Math.max(0, Number(post.comments ?? post.commentCount) || 0);
-  const author = post.name || 'عضو أنميستا';
+  const author = post.name || 'عضو انميسا';
   return `<div class="reel-page"><div class="reel-wallpaper">${media}</div><div class="reel-top">${icon('reel')}<span>ريلز</span></div><div class="reel-actions"><button class="reel-side-action ${liked?'liked':''}" data-action="like-reel" data-id="${esc(id)}" aria-label="إعجاب"><span class="round">${icon('like')}</span><span>${likes}</span></button><button class="reel-side-action" data-action="comments" data-id="${esc(id)}"><span class="round">${icon('comment')}</span><span>${comments}</span></button><button class="reel-side-action" data-action="react" data-id="${esc(id)}"><span class="round">${icon('spark')}</span></button><button class="reel-side-action ${saved?'liked':''}" data-action="save-reel" data-id="${esc(id)}" aria-label="حفظ الريلز" aria-pressed="${saved}"><span class="round">${icon('bookmark')}</span></button><button class="reel-side-action" data-action="share" data-id="${esc(id)}" aria-label="مشاركة"><span class="round">${icon('share')}</span></button><button class="reel-side-action" data-action="post-menu" data-id="${esc(id)}" aria-label="خيارات المنشور"><span class="round" style="background:transparent">${icon('more')}</span></button></div><div class="reel-information"><div class="reel-author"><button type="button" data-action="public-profile" data-user="${esc(author)}">${avatar(post.avatar,author,'avatar')}</button><strong>${esc(author)}</strong>${post.ownerUid !== state.authUser?.uid ? `<button class="follow-chip" data-action="follow" data-user="${esc(author)}" data-uid="${esc(post.ownerUid || '')}">${state.followed.has(author) || (post.ownerUid && state.followedUids.has(post.ownerUid)) ? 'متابَع' : 'متابعة'}</button>` : ''}</div>${post.text ? `<div class="reel-caption">${esc(post.text)}</div>` : ''}</div></div>`;
 }
 
@@ -765,7 +765,7 @@ function morePage() {
     : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
-    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="more-account-handle" dir="ltr">${esc(accountHandle)}</div><div class="account-badges"><span class="crown-badge" aria-label="عضو أنميستا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
+    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="more-account-handle" dir="ltr">${esc(accountHandle)}</div><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
     <div class="profile-stats"><button class="profile-stat" data-action="more-item" data-title="المتابعون">— <span class="muted">المتابعون</span></button><button class="profile-stat" data-action="more-item" data-title="أتابع">${state.followed.size} <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
@@ -788,9 +788,9 @@ const profileTabs = [
 ];
 function profileTop(isPublic) {
   const target = isPublic
-    ? (state.targetUser || { name: 'عضو أنميستا', handle: '', avatar: '' })
+    ? (state.targetUser || { name: 'عضو انميسا', handle: '', avatar: '' })
     : { name: currentAccountName(), handle: currentAccountHandle(), avatar: currentAccountAvatar(), cover: '' };
-  const name = target.name || 'عضو أنميستا';
+  const name = target.name || 'عضو انميسا';
   const handle = target.handle || '';
   const bio = isPublic ? (target.bio || '') : (state.profileBio || '');
   const coverButtons = `<div class="cover-actions"><button data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button data-action="more-item" data-title="الإحصائيات" aria-label="الإحصائيات">${icon('stats')}</button><button data-action="profile-options" aria-label="خيارات الملف الشخصي">${icon('more')}</button></div>`;
@@ -862,8 +862,8 @@ function profileContent(isPublic) {
   return reviewPage();
 }
 function compactPublicBar() {
-  const target = state.targetUser || { name: 'عضو أنميستا', avatar: '' };
-  return `<div class="profile-compact"><button class="compact-control compact-back" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button>${avatar(target.avatar || '', target.name, 'compact-avatar')}<strong class="compact-name">${esc(target.name || 'عضو أنميستا')}</strong><button class="compact-control" data-action="more-item" data-title="الإحصائيات" aria-label="الإحصائيات">${icon('stats')}</button><button class="compact-control" data-action="profile-options" aria-label="المزيد">${icon('more')}</button></div>`;
+  const target = state.targetUser || { name: 'عضو انميسا', avatar: '' };
+  return `<div class="profile-compact"><button class="compact-control compact-back" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button>${avatar(target.avatar || '', target.name, 'compact-avatar')}<strong class="compact-name">${esc(target.name || 'عضو انميسا')}</strong><button class="compact-control" data-action="more-item" data-title="الإحصائيات" aria-label="الإحصائيات">${icon('stats')}</button><button class="compact-control" data-action="profile-options" aria-label="المزيد">${icon('more')}</button></div>`;
 }
 function profilePage(isPublic = false) {
   const tabsClass = isPublic ? 'profile-tabs public-tabs' : 'profile-tabs';
@@ -946,7 +946,7 @@ function chatroomPage() {
   const content = state.currentMessages.length
     ? state.currentMessages.map(chatMessageHtml).join('')
     : `<div class="chat-empty-card" role="status"><svg viewBox="0 0 80 72" aria-hidden="true"><path d="M13 7h39a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H31L12 63v-9a10 10 0 0 1-9-10V17A10 10 0 0 1 13 7Z"/><path d="M49 16h13a11 11 0 0 1 11 11v28a9 9 0 0 1-9 9H44l-9-6h19a10 10 0 0 0 10-10V30"/></svg><span>لا توجد رسائل</span></div>`;
-  return `<div class="chatroom-page ${state.chatPickerTab?'has-picker':''} ${state.recording?'is-recording':''}" data-background="${esc(state.chatBackground)}"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="public-profile" data-user="${esc(chat.name || '')}" aria-label="الملف الشخصي">${avatar(chat.img,chat.name,'avatar')}</button><button type="button" class="chat-head-identity" data-action="public-profile" data-user="${esc(chat.name || '')}"><strong>${esc(chat.name || 'عضو أنميستا')}</strong>${userHandle ? `<span dir="ltr">${esc(userHandle)}</span>` : ''}</button><button type="button" class="chat-head-action chat-head-menu" data-action="chat-options" aria-label="خيارات المحادثة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div><form class="chat-compose ${state.chatDraft?'has-draft':''}" data-form="chat"><button type="button" class="chat-round-button chat-voice-button ${state.recording?'recording':''}" data-action="chat-record" aria-label="${state.recording?'إيقاف التسجيل':'تسجيل رسالة صوتية'}">${icon('mic')}</button><button type="submit" class="chat-round-button chat-send-button" aria-label="إرسال الرسالة">${icon('send')}</button><div class="chat-input-shell"><input class="chat-message-input" name="message" value="${esc(state.chatDraft)}" placeholder="رسالة..." autocomplete="off" aria-label="رسالة"><button type="button" class="chat-emoji-toggle" data-action="chat-picker-toggle" data-tab="emoji" aria-label="فتح الإيموجي">${icon('smile')}</button></div><button type="button" class="chat-round-button chat-attach-button" data-action="chat-picker-toggle" data-tab="attachments" aria-label="إرفاق ملف">${icon('paperclip')}</button></form>${state.chatPickerTab?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" tabindex="-1" aria-hidden="true"></div>`;
+  return `<div class="chatroom-page ${state.chatPickerTab?'has-picker':''} ${state.recording?'is-recording':''}" data-background="${esc(state.chatBackground)}"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="public-profile" data-user="${esc(chat.name || '')}" aria-label="الملف الشخصي">${avatar(chat.img,chat.name,'avatar')}</button><button type="button" class="chat-head-identity" data-action="public-profile" data-user="${esc(chat.name || '')}"><strong>${esc(chat.name || 'عضو انميسا')}</strong>${userHandle ? `<span dir="ltr">${esc(userHandle)}</span>` : ''}</button><button type="button" class="chat-head-action chat-head-menu" data-action="chat-options" aria-label="خيارات المحادثة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div><form class="chat-compose ${state.chatDraft?'has-draft':''}" data-form="chat"><button type="button" class="chat-round-button chat-voice-button ${state.recording?'recording':''}" data-action="chat-record" aria-label="${state.recording?'إيقاف التسجيل':'تسجيل رسالة صوتية'}">${icon('mic')}</button><button type="submit" class="chat-round-button chat-send-button" aria-label="إرسال الرسالة">${icon('send')}</button><div class="chat-input-shell"><input class="chat-message-input" name="message" value="${esc(state.chatDraft)}" placeholder="رسالة..." autocomplete="off" aria-label="رسالة"><button type="button" class="chat-emoji-toggle" data-action="chat-picker-toggle" data-tab="emoji" aria-label="فتح الإيموجي">${icon('smile')}</button></div><button type="button" class="chat-round-button chat-attach-button" data-action="chat-picker-toggle" data-tab="attachments" aria-label="إرفاق ملف">${icon('paperclip')}</button></form>${state.chatPickerTab?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" tabindex="-1" aria-hidden="true"></div>`;
 }
 
 function activeConversationMessages() {
@@ -1125,7 +1125,7 @@ function openPublicProfile(name) {
   const directoryUser = [...members, ...groupMembers, ...chats, ...stories].find(user => user.name === requestedName);
   if (sourcePost?.ownerUid && sourcePost.ownerUid === state.authUser?.uid) return openOwnProfile();
   state.targetUser = {
-    name: requestedName || 'عضو أنميستا',
+    name: requestedName || 'عضو انميسا',
     handle: directoryUser?.userHandle || ((directoryUser?.handle || '').startsWith('@') ? directoryUser.handle : '') || sourcePost?.handle || '',
     avatar: directoryUser?.avatar || directoryUser?.img || directoryUser?.src || sourcePost?.avatar || '',
     cover: '',
@@ -1229,7 +1229,7 @@ function authLoadingPage() {
   return `<div class="auth-page auth-loading-page"><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt=""><span class="loading-spinner" aria-hidden="true"></span><p>جارٍ التحقق من تسجيل الدخول…</p></div>`;
 }
 function authPage() {
-  return `<div class="auth-page"><section class="auth-card"><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt="Animeista"><div class="auth-heading"><span class="auth-eyebrow">مجتمع الأنمي الذي تحبه</span><h1>مرحبًا بك في أنميستا</h1><p>سجّل الدخول بحساب Google للمتابعة إلى التطبيق.</p></div><button type="button" class="auth-provider auth-google" data-action="auth-provider" data-provider="google" ${state.authBusy?'disabled':''}><svg class="auth-provider-icon google-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.5 9.5 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.9 6.1-15Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.4-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.8 1.9-5.2 0-9.6-3.5-11.2-8.2H5.9v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.8 27.7c-.4-1.2-.7-2.4-.7-3.7s.2-2.5.7-3.7v-5.2H5.9C4.5 17.7 3.7 20.7 3.7 24s.8 6.3 2.2 8.9l6.9-5.2Z"/><path fill="#EA4335" d="M24 12.1c3 0 5.6 1 7.7 3l5.8-5.8C34.1 6.1 29.5 4 24 4 16 4 9.2 8.5 5.9 15.1l6.9 5.2c1.6-4.7 6-8.2 11.2-8.2Z"/></svg><span>${state.authBusy?'جارٍ الاتصال بجوجل…':'المتابعة باستخدام Google'}</span></button>${state.authError?`<p class="auth-error" role="alert">${esc(state.authError)}</p>`:''}<p class="auth-privacy">لا يمكن دخول صفحات التطبيق قبل إتمام تسجيل الدخول.</p></section></div>`;
+  return `<div class="auth-page"><section class="auth-card"><img class="auth-logo" src="${ASSET('auth-logo.svg')}" alt="انميسا Anmessa"><div class="auth-heading"><span class="auth-eyebrow">مجتمع الأنمي الذي تحبه</span><h1>مرحبًا بك في انميسا Anmessa</h1><p>سجّل الدخول بحساب Google للمتابعة إلى التطبيق.</p></div><button type="button" class="auth-provider auth-google" data-action="auth-provider" data-provider="google" ${state.authBusy?'disabled':''}><svg class="auth-provider-icon google-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.5 9.5 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.9 6.1-15Z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.4-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.8 1.9-5.2 0-9.6-3.5-11.2-8.2H5.9v5.2C9.2 39.5 16 44 24 44Z"/><path fill="#FBBC05" d="M12.8 27.7c-.4-1.2-.7-2.4-.7-3.7s.2-2.5.7-3.7v-5.2H5.9C4.5 17.7 3.7 20.7 3.7 24s.8 6.3 2.2 8.9l6.9-5.2Z"/><path fill="#EA4335" d="M24 12.1c3 0 5.6 1 7.7 3l5.8-5.8C34.1 6.1 29.5 4 24 4 16 4 9.2 8.5 5.9 15.1l6.9 5.2c1.6-4.7 6-8.2 11.2-8.2Z"/></svg><span>${state.authBusy?'جارٍ الاتصال بجوجل…':'المتابعة باستخدام Google'}</span></button>${state.authError?`<p class="auth-error" role="alert">${esc(state.authError)}</p>`:''}<p class="auth-privacy">لا يمكن دخول صفحات التطبيق قبل إتمام تسجيل الدخول.</p></section></div>`;
 }
 
 function sectionDescription(title) {
@@ -1239,13 +1239,13 @@ function sectionDescription(title) {
     'الدعم والمساعدة':'إجابات سريعة ووسائل مساعدة لاستخدام التطبيق.',
     'المفضلة':'كل العناصر التي حفظتها للرجوع إليها لاحقًا.',
     'قائمة الأنمي والمانجا':'تابع قوائم المشاهدة والقراءة الخاصة بك.',
-    'الإحصائيات':'ملخص نشاطك وقوائمك في أنميستا.',
+    'الإحصائيات':'ملخص نشاطك وقوائمك في انميسا.',
     'المراجعات':'مراجعاتك وتقييماتك للأعمال التي تابعتها.',
     'المقالات المحفوظة':'مقالات وضعتها في قائمة الحفظ.',
     'التزيين والديكور':'خصّص ألوان ومظهر التطبيق على هذا الجهاز.',
     'اشتراك بريميوم':'مزايا إضافية قيد التجهيز.',
     'متجر العناصر':'استخدم رصيدك للعناصر المتاحة في التطبيق.',
-    'الفعاليات':'أنشطة وتحديات مجتمع أنميستا.',
+    'الفعاليات':'أنشطة وتحديات مجتمع انميسا.',
     'أعلى المساهمين':'أعضاء يساهمون في إثراء مجتمع الأنمي.',
     'المنشورات المحفوظة':'منشورات وضعتها في قائمة الحفظ.',
     'الريلز المحفوظة':'مقاطع أضفتها إلى قائمة المشاهدة لاحقًا.',
@@ -1283,7 +1283,7 @@ function catalogGrid(items, type) {
 function normalizeManagedGroup(group) {
   return {
     ...group,
-    name: group.title || group.name || 'مجموعة أنميستا',
+    name: group.title || group.name || 'مجموعة انميسا',
     title: group.description || group.summary || 'مجموعة مجتمعية',
     count: group.memberCount ?? group.count ?? group.members ?? '',
     members: group.memberCount ?? group.members ?? group.count ?? '',
@@ -1872,7 +1872,7 @@ function renderModal() {
       }).join('') : '<p class="member-empty">لا توجد تعليقات بعد.</p>';
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>جميع التعليقات</span><span class="muted" style="font-size:14px">${commentCount} ${icon('heart')}</span><button type="button" class="sheet-close" data-action="close-modal" aria-label="إغلاق التعليقات">×</button></div><div class="comment-list">${commentContent}</div><form class="chat-compose" data-form="comment"><input name="comment" placeholder="إضافة تعليق..." autocomplete="off"><button type="submit" aria-label="إرسال">${icon('send')}</button></form></section></div>`;
   } else if (type === 'compose') {
-    const writerName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو أنميستا';
+    const writerName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو انميسا';
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet compose-sheet" data-form="compose" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>إنشاء منشور</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><div class="post-head" style="margin:12px 0">${avatar(state.authUser?.photoURL||'',writerName,'avatar')}<div><strong>${esc(writerName)}</strong><div class="post-handle">شارك ما يدور في بالك...</div></div></div><textarea class="sheet-textarea" name="postText" data-bind="compose-text" maxlength="1200" placeholder="ماذا تريد أن تشارك؟ اكتب @ لذكر شخص" required style="min-height:130px">${esc(state.composer.text)}</textarea><div class="compose-mention-results" id="compose-mention-results" aria-live="polite">${composerMentionSuggestionsMarkup()}</div><div class="compose-tools"><span>اكتب @ ثم اختر ملفًا عامًا لذكره.</span><button type="button" data-action="compose-links-toggle">${icon('paperclip')}<span>${state.composer.showLinkPicker ? 'إخفاء الروابط' : 'إضافة رابط'}</span></button></div><div id="compose-link-picker">${state.composer.showLinkPicker ? composerLinkPickerMarkup() : ''}</div><div class="compose-selection-list"><div class="compose-mention-selections" id="compose-mention-selections">${composerMentionsMarkup()}</div><div class="compose-link-selections" id="compose-link-selections">${composerLinksMarkup()}</div></div><div class="compose-submit-row"><span class="field-hint">حتى 1200 حرفًا · روابط الملفات الخاصة غير متاحة</span><button type="submit" class="follow-btn">نشر</button></div></form></div>`;
   } else if (type === 'shared-post') {
     const post = findPost(state.modal.id);
@@ -2255,7 +2255,7 @@ function handleAction(action, button) {
     case 'group-copy-link': {
       const group=state.currentGroupData||chatGroups[0];
       if(!group)return toast('لا توجد مجموعة محددة.');
-      const url=internalObjectUrl('group',group.id||group.name||'animeista');
+      const url=internalObjectUrl('group',group.id||group.name||'anmessa');
       closeModal(); void copyText(url,'تم نسخ رابط المجموعة'); break;
     }
     case 'group-about': setModal('group-about'); break;
@@ -2861,7 +2861,7 @@ document.addEventListener('submit', (event) => {
     const mentions = composer.mentions.filter(mention => text.includes(`@${mention.name}`));
     const links = composer.links.map(({ type, id, title, subtitle, imageUrl }) => ({ type, id, title, subtitle, imageUrl }));
     const uid = state.authUser.uid;
-    const displayName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو أنميستا';
+    const displayName=state.authUser?.displayName||state.authUser?.email?.split('@')[0]||'عضو انميسا';
     const localId = `user-${Date.now()}`;
     const post = { id: localId, ownerUid: uid, name: displayName, handle: state.authUser?.email||'', time: 'الآن', avatar: state.authUser?.photoURL||'', text, mentions, links, likes: 0, comments: 0, cloud: false };
     state.userPosts.unshift(post);
@@ -2983,7 +2983,7 @@ async function connectForegroundMessages() {
   if (foregroundMessageUnsubscribe || !state.appSettings.notifications || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
     foregroundMessageUnsubscribe = await listenForFirebaseMessages(payload => {
-      const title = payload.notification?.title || 'Animeista';
+      const title = payload.notification?.title || 'Anmessa';
       const body = payload.notification?.body || 'لديك إشعار جديد.';
       toast(`${title}: ${body}`);
     });
