@@ -783,9 +783,12 @@ function homePage() {
 }
 function communityTabs() {
   const tabs = [
-    ['trending','hashtag',''], ['medal','medal',''], ['explore','explore','استكشف'], ['posting','bolt','ينشر الآن'], ['following','following','المتابعة']
+    ['trending','hashtag','الرائج'], ['medal','medal','المميز'], ['explore','explore','استكشف'], ['posting','bolt','ينشر الآن'], ['following','following','أتابع']
   ];
-  return `<div class="community-tabs">${tabs.map(([id,ico,label]) => `<button class="community-tab ${state.communityTab === id ? 'active' : ''}" data-action="community-tab" data-tab="${id}">${icon(ico)}${label ? `<span>${label}</span>` : ''}</button>`).join('')}<button class="community-language" data-action="language">${icon('chevronDown')} ${icon('globe')}</button></div>`;
+  return `<div class="community-tabs" role="tablist" aria-label="أقسام المجتمع">${tabs.map(([id,ico,label]) => {
+    const selected = state.communityTab === id;
+    return `<button type="button" class="community-tab ${selected ? 'active' : ''}" role="tab" aria-label="${esc(label)}" aria-selected="${selected}" data-action="community-tab" data-tab="${id}">${icon(ico)}<span>${esc(label)}</span></button>`;
+  }).join('')}<button type="button" class="community-language" data-action="language" aria-label="تغيير اللغة" title="تغيير اللغة">${icon('chevronDown')}${icon('globe')}</button></div>`;
 }
 function internalObjectUrl(type, id) {
   return `${location.origin}/#${encodeURIComponent(type)}/${encodeURIComponent(String(id || ''))}`;
