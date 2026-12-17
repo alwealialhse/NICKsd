@@ -890,16 +890,22 @@ function groupChatsList() {
 }
 function chatsPage() {
   const tabData = [
-    ['directory','users',''], ['conversations','chat','المحادثات'], ['groups','users','مجموعات الدردشة']
+    ['directory','explore','استكشاف','استكشاف المجموعات'],
+    ['conversations','chat','خاص','المحادثات الخاصة'],
+    ['groups','users','مجموعات','مجموعات الدردشة']
   ];
   let content = '';
   if (state.chatsTab === 'directory') {
     const groupTerm=normalizeSearchText(state.groupQuery);
     const filtered = getManagedGroups().filter(group => normalizeSearchText(`${group.name} ${group.title}`).includes(groupTerm));
-    content = `<div class="chat-top-tools"><label class="chat-search">${icon('search')}<input type="search" data-bind="group-search" value="${esc(state.groupQuery)}" placeholder="بحث عن مجموعة..." aria-label="بحث عن مجموعة" autocomplete="off" enterkeyhint="search"></label><button class="globe-pill" data-action="language" aria-label="اللغة">${icon('chevronDown')}${icon('globe')}</button></div><div class="group-list">${filtered.length ? filtered.map((group, index) => groupCard(group, index)).join('') : `<div class="empty-state"><p>لا توجد مجموعات مطابقة</p></div>`}</div>`;
+    content = `<div class="chat-top-tools"><label class="chat-search">${icon('search')}<input type="search" data-bind="group-search" value="${esc(state.groupQuery)}" placeholder="بحث عن مجموعة..." aria-label="بحث عن مجموعة" autocomplete="off" enterkeyhint="search"></label><button type="button" class="globe-pill" data-action="language" aria-label="اللغة">${icon('chevronDown')}${icon('globe')}</button></div><div class="group-list">${filtered.length ? filtered.map((group, index) => groupCard(group, index)).join('') : `<div class="empty-state"><p>لا توجد مجموعات مطابقة</p></div>`}</div>`;
   } else if (state.chatsTab === 'conversations') content = conversationsList();
   else content = groupChatsList();
-  return `<div class="chats-page"><div class="chat-top-tabs">${tabData.map(([id,ico,label]) => `<button class="chat-tab ${state.chatsTab === id ? 'active' : ''}" data-action="chats-tab" data-tab="${id}">${icon(ico)}${label ? `<span>${label}</span>` : ''}</button>`).join('')}<button class="chat-tab rules-shortcut" data-action="rules" aria-label="قوانين المحادثات">${icon('shieldCheck')}</button></div>${content}<button class="chat-fab" data-action="${state.chatsTab === 'conversations' ? 'new-chat' : 'create-group'}" aria-label="${state.chatsTab === 'conversations' ? 'محادثة جديدة' : 'إنشاء مجموعة'}">${icon(state.chatsTab === 'conversations' ? 'user' : 'users')}</button></div>`;
+  return `<div class="chats-page"><div class="chat-top-tabs" role="group" aria-label="التنقل بين المحادثات">${tabData.map(([id,ico,label,accessibleLabel]) => {
+    const selected = state.chatsTab === id;
+    const divider = id === 'groups' ? '<span class="chat-tab-divider" aria-hidden="true"></span>' : '';
+    return `${divider}<button type="button" class="chat-tab ${selected ? 'active' : ''}" data-action="chats-tab" data-tab="${id}" aria-label="${esc(accessibleLabel)}" aria-pressed="${selected}" title="${esc(accessibleLabel)}">${icon(ico)}<span>${esc(label)}</span></button>`;
+  }).join('')}<button type="button" class="chat-tab rules-shortcut" data-action="rules" aria-label="قوانين المحادثات" title="قوانين المحادثات">${icon('shieldCheck')}</button></div>${content}<button type="button" class="chat-fab" data-action="${state.chatsTab === 'conversations' ? 'new-chat' : 'create-group'}" aria-label="${state.chatsTab === 'conversations' ? 'محادثة جديدة' : 'إنشاء مجموعة'}">${icon(state.chatsTab === 'conversations' ? 'user' : 'users')}</button></div>`;
 }
 
 function publishedVideoPosts() {

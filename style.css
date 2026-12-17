@@ -264,12 +264,14 @@ img { display: block; max-width: 100%; }
 .empty-state p { margin:0; font-size:16px; line-height:1.6; }
 
 /* Chat hub */
-.chat-top-tabs { height:69px; display:flex; direction:rtl; align-items:stretch; padding:0 8px; gap:4px; position:sticky; top:0; z-index:20; background:rgba(11,11,12,.97); border-bottom:1px solid #222; }
-.chat-tab { min-width:0; flex:1; position:relative; display:flex; align-items:center; justify-content:center; gap:9px; padding:0 6px 8px; background:transparent; color:#dedee3; font-weight:700; font-size:15px; white-space:nowrap; }
-.chat-tab svg { width:22px; height:22px; }
+.chat-top-tabs { height:68px; display:flex; direction:rtl; align-items:stretch; padding:0 8px; gap:3px; position:sticky; top:0; z-index:20; background:rgba(11,11,12,.97); border-bottom:1px solid #222; }
+.chat-tab { min-width:0; flex:1; position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:4px 3px 8px; background:transparent; color:#dedee3; font-weight:800; font-size:12px; line-height:1.1; white-space:nowrap; }
+.chat-tab svg { width:19px; height:19px; flex:none; }
+.chat-tab > span { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 .chat-tab.active { color:var(--cyan); }
-.chat-tab.active::after { content:""; position:absolute; bottom:0; left:13px; right:13px; height:4px; border-radius:4px 4px 0 0; background:var(--cyan); }
-.chat-tab .badge { min-width:21px; height:21px; padding:0 4px; display:grid; place-items:center; border-radius:50%; background:#fa2333; color:#fff; font-size:11px; position:absolute; top:4px; right:22px; }
+.chat-tab.active::after { content:""; position:absolute; bottom:0; left:18%; right:18%; height:3px; border-radius:4px 4px 0 0; background:var(--cyan); }
+.chat-tab-divider { align-self:center; flex:0 0 1px; height:34px; margin:0 2px; background:rgba(255,255,255,.16); }
+.chat-tab .badge { min-width:19px; height:19px; padding:0 4px; display:grid; place-items:center; border-radius:50%; background:#fa2333; color:#fff; font-size:10px; position:absolute; top:3px; right:calc(50% - 18px); }
 .chat-top-tools { display:flex; align-items:center; justify-content:space-between; padding:9px 18px; height:54px; border-bottom:1px solid #1c1d1f; }
 .chat-search { display:flex; align-items:center; gap:10px; flex:1; max-width:280px; color:#93949a; background:transparent; }
 .chat-search input { width:100%; border:0; outline:0; background:transparent; color:#f4f4f4; font-size:15px; }
@@ -559,10 +561,13 @@ img { display: block; max-width: 100%; }
   .community-language { width:34px; height:36px; flex-basis:34px; }
   .community-language .icon:first-child { width:10px; height:10px; }
   .community-language .icon:last-child { width:16px; height:16px; }
-  .chat-tab { font-size:14px; }
+  .chat-top-tabs { height:64px; padding-inline:5px; gap:2px; }
+  .chat-tab { font-size:10px; padding-inline:1px; }
+  .chat-tab svg { width:17px; height:17px; }
+  .chat-tab-divider { height:30px; margin-inline:1px; }
 }
-.chat-tab.rules-shortcut { flex:0 0 48px; min-width:48px; background:#111213; }
-.chat-tab.rules-shortcut svg { color:#08d22d; width:30px; height:30px; }
+.chat-tab.rules-shortcut { flex:0 0 42px; width:42px; min-width:42px; background:#111213; }
+.chat-tab.rules-shortcut svg { color:#08d22d; width:20px; height:20px; }
 .reaction-tray { display:flex; justify-content:space-around; align-items:center; gap:4px; margin:6px 5px 4px; padding:7px 8px; border-radius:30px; background:#1d1e21; box-shadow:0 3px 15px rgba(0,0,0,.3); }
 .reaction-tray button { background:transparent; font-size:25px; padding:0 2px; transition:transform .12s ease; }
 .reaction-tray button:active { transform:scale(1.25); }
