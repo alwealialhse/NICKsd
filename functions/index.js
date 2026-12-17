@@ -15,6 +15,7 @@ setGlobalOptions({ region: 'us-central1', maxInstances: 20 });
 const db = getFirestore();
 const auth = getAuth();
 const OWNER_EMAIL = 'alwealialhse@gmail.com';
+const PROFILE_STORAGE_BUCKET = 'animesta-60ab4.firebasestorage.app';
 const ownerRef = db.doc('system_settings/project_owner');
 const roleRef = uid => db.doc(`roles/${uid}`);
 const profileRef = uid => db.doc(`users/${uid}`);
@@ -61,6 +62,23 @@ function cleanString(value, field, maxLength, required = false) {
   return normalized;
 }
 
+function isValidProfileCoverUrl(value, uid) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'firebasestorage.googleapis.com') return false;
+    const objectMarker = `/b/${PROFILE_STORAGE_BUCKET}/o/`;
+    const markerIndex = url.pathname.indexOf(objectMarker);
+    if (markerIndex < 0) return false;
+    const objectPath = decodeURIComponent(url.pathname.slice(markerIndex + objectMarker.length));
+    const ownPrefix = `profiles/${uid}/`;
+    if (!objectPath.startsWith(ownPrefix)) return false;
+    const filename = objectPath.slice(ownPrefix.length);
+    return /^cover-[A-Za-z0-9_-]{8,120}\.jpg$/i.test(filename)
+      && url.searchParams.get('alt') === 'media'
+      && Boolean(url.searchParams.get('token'));
+  } catch { return false; }
+}
+
 async function getActor(request, allowedRoles) {
   const uid = requireAuth(request);
   const [ownerSnap, actorRoleSnap, account] = await Promise.all([ownerRef.get(), roleRef(uid).get(), auth.getUser(uid)]);
@@ -101,6 +119,7 @@ exports.ensureUserProfile = onCall(async request => {
   let role = 'member';
   let visibility = 'public';
   let bio;
+  let coverURL = '';
   await db.runTransaction(async transaction => {
     const [ownerSnap, roleSnap, profileSnap] = await Promise.all([
       transaction.get(ownerRef), transaction.get(userRoleRef), transaction.get(userRef)
@@ -116,6 +135,7 @@ exports.ensureUserProfile = onCall(async request => {
       ? profileSnap.data().visibility
       : 'public';
     bio = typeof profileSnap.data()?.bio === 'string' ? profileSnap.data().bio : undefined;
+    coverURL = typeof profileSnap.data()?.coverURL === 'string' ? profileSnap.data().coverURL : '';
     const timestamp = FieldValue.serverTimestamp();
     transaction.set(userRoleRef, {
       uid,
@@ -139,7 +159,7 @@ exports.ensureUserProfile = onCall(async request => {
   if (latestAccount.customClaims?.role !== role || Boolean(latestAccount.customClaims?.projectOwner) !== Boolean(roleClaims.projectOwner)) {
     await auth.setCustomUserClaims(uid, roleClaims);
   }
-  return { uid, role, visibility, ...(bio === undefined ? {} : { bio }) };
+  return { uid, role, visibility, coverURL, ...(bio === undefined ? {} : { bio }) };
 });
 
 exports.claimProjectOwner = onCall(async request => {
@@ -366,7 +386,9 @@ exports.updateUserProfile = onCall(async request => {
   const displayName = cleanString(request.data?.displayName, 'displayName', 60, true);
   const bio = cleanString(request.data?.bio || '', 'bio', 180) || '';
   const visibility = request.data?.visibility;
+  const coverURL = cleanString(request.data?.coverURL, 'coverURL', 2048);
   if (visibility !== undefined && !['public', 'private'].includes(visibility)) error('invalid-argument', 'خصوصية الملف الشخصي غير صالحة.');
+  if (coverURL && !isValidProfileCoverUrl(coverURL, uid)) error('invalid-argument', 'رابط غلاف الملف الشخصي غير صالح.');
   const account = await auth.getUser(uid);
   const updatedAccount = displayName !== account.displayName ? await auth.updateUser(uid, { displayName }) : account;
   await profileRef(uid).set({
@@ -374,10 +396,11 @@ exports.updateUserProfile = onCall(async request => {
     displayName,
     photoURL: updatedAccount.photoURL || '',
     bio,
+    ...(coverURL === undefined ? {} : { coverURL }),
     ...(visibility === undefined ? {} : { visibility }),
     updatedAt: FieldValue.serverTimestamp()
   }, { merge: true });
-  return { uid, displayName, bio, ...(visibility === undefined ? {} : { visibility }) };
+  return { uid, displayName, bio, ...(coverURL === undefined ? {} : { coverURL }), ...(visibility === undefined ? {} : { visibility }) };
 });
 
 async function sanitizePostReferences(text, mentionInput, linkInput) {
@@ -572,6 +595,32 @@ exports.toggleFollow = onCall(async request => {
     else transaction.delete(followRef);
   });
   return { targetUid, following };
+});
+
+exports.getFollowCounts = onCall(async request => {
+  const targetUid = cleanString(request.data?.targetUid, 'targetUid', 128, true);
+  if (targetUid.includes('/')) error('invalid-argument', 'معرّف الملف الشخصي غير صالح.');
+  const profileSnap = await profileRef(targetUid).get();
+  if (!profileSnap.exists) error('not-found', 'لم يتم العثور على الملف الشخصي.');
+
+  const viewerUid = request.auth?.uid || '';
+  if (profileSnap.data().visibility === 'private' && viewerUid !== targetUid) {
+    error('not-found', 'الملف الشخصي غير متاح للعامة.');
+  }
+  if (viewerUid) {
+    const viewer = await auth.getUser(viewerUid).catch(() => null);
+    if (!viewer || viewer.disabled) error('permission-denied', 'الحساب غير متاح.');
+  }
+
+  const [followersSnapshot, followingSnapshot] = await Promise.all([
+    db.collection('follows').where('followingUid', '==', targetUid).count().get(),
+    db.collection('follows').where('followerUid', '==', targetUid).count().get()
+  ]);
+  return {
+    targetUid,
+    followers: Math.max(0, followersSnapshot.data().count || 0),
+    following: Math.max(0, followingSnapshot.data().count || 0)
+  };
 });
 
 exports.createReport = onCall(async request => {

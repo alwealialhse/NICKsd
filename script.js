@@ -10,8 +10,10 @@ import {
   onAuthStateChanged,
   signOutCurrentUser,
   signInWithProvider,
+  storage,
   updateCurrentUserProfile
 } from './firebase.js';
+import { getDownloadURL, ref as firebaseStorageRef, uploadBytes } from 'firebase/storage';
 import { adminPageMarkup, mountAdminPanel } from './admin.js';
 import {
   createCommunityPost,
@@ -24,6 +26,7 @@ import {
   loadPublicPosts,
   loadPublicPost,
   loadPublicProfile,
+  loadFollowCounts,
   searchPublicProfiles,
   submitContentReport,
   toggleCloudFollow,
@@ -89,6 +92,13 @@ const state = {
   libraryFilter: 'watching',
   coins: 0,
   profileBio: '',
+  profileCover: '',
+  followCounts: {},
+  followCountsRequests: {},
+  followCountsLoading: new Set(),
+  profileCoverDraft: null,
+  profileCoverBusy: false,
+  profileCoverDrag: null,
   appSettings: { notifications: false, privateProfile: false, compactMotion: false, lightMode: false },
   appConfig: { announcement: '', announcementUrl: '' },
   appConfigLoaded: false,
@@ -243,7 +253,7 @@ function persistUserData() {
       library: state.library, reviews: state.reviews, savedPosts: [...state.savedPosts],
       savedReels: [...state.savedReels], hiddenPosts: [...state.hiddenPosts],
       registeredEvents: [...state.registeredEvents], invitedMembers: [...state.invitedMembers], mutedUsers: [...state.mutedUsers], purchasedItems: [...state.purchasedItems],
-      coins: state.coins, profileBio: state.profileBio, appSettings: state.appSettings,
+      coins: state.coins, profileBio: state.profileBio, profileCover: state.profileCover, appSettings: state.appSettings,
       chatMuted:[...state.chatMuted], chatBlocked:[...state.chatBlocked], chatBackground:state.chatBackground,
       chatHistory: state.chatHistory, comments: state.comments, reactionByPost: state.reactionByPost,
       language: state.language,
@@ -268,6 +278,7 @@ function restoreUserData(uid) {
     };
     if (Number.isFinite(data.coins)) state.coins = Math.max(0, data.coins);
     if (typeof data.profileBio === 'string') state.profileBio = data.profileBio;
+    if (typeof data.profileCover === 'string') state.profileCover = data.profileCover;
     if (data.appSettings && typeof data.appSettings === 'object') state.appSettings = { ...state.appSettings, ...data.appSettings };
     if (state.appSettings.notifications) {
       try { if (!localStorage.getItem('animeira-fcm-token')) state.appSettings.notifications = false; }
@@ -322,6 +333,13 @@ function resetUserData() {
   state.purchasedItems = new Set();
   state.coins = 0;
   state.profileBio = '';
+  state.profileCover = '';
+  state.followCounts = {};
+  state.followCountsRequests = {};
+  state.followCountsLoading = new Set();
+  disposeProfileCoverDraft();
+  state.profileCoverBusy = false;
+  state.profileCoverDrag = null;
   state.appSettings = { notifications: false, privateProfile: false, compactMotion: false, lightMode: false };
   state.language = 'English';
   state.chatMuted = new Set();
@@ -422,11 +440,136 @@ function avatar(src, alt = '', className = 'avatar') {
 function currentAccountName() {
   return state.authUser?.displayName || state.authUser?.email?.split('@')[0] || 'عضو انميسا';
 }
-function currentAccountHandle() {
-  return state.authUser?.email || '';
-}
 function currentAccountAvatar() {
   return state.authUser?.photoURL || '';
+}
+const PROFILE_COVER_MAX_BYTES = 10 * 1024 * 1024;
+function disposeProfileCoverDraft() {
+  const objectUrl = state.profileCoverDraft?.objectUrl || '';
+  if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+  state.profileCoverDraft = null;
+  state.profileCoverDrag = null;
+}
+function beginEditProfile() {
+  disposeProfileCoverDraft();
+  state.profileCoverDraft = {
+    file: null,
+    objectUrl: state.profileCover || '',
+    image: null,
+    zoom: 1,
+    x: 0.5,
+    y: 0.5
+  };
+  setModal('edit-profile');
+}
+function profileCoverImageMetrics() {
+  const editor = document.getElementById('profile-cover-preview');
+  const draft = state.profileCoverDraft;
+  if (!editor || !draft?.file || !draft.image?.naturalWidth || !draft.image?.naturalHeight) return null;
+  const width = editor.clientWidth;
+  const height = editor.clientHeight;
+  if (!width || !height) return null;
+  const scale = Math.max(width / draft.image.naturalWidth, height / draft.image.naturalHeight) * draft.zoom;
+  const imageWidth = draft.image.naturalWidth * scale;
+  const imageHeight = draft.image.naturalHeight * scale;
+  return {
+    width,
+    height,
+    imageWidth,
+    imageHeight,
+    overflowX: Math.max(0, imageWidth - width),
+    overflowY: Math.max(0, imageHeight - height)
+  };
+}
+function updateProfileCoverPreview() {
+  const draft = state.profileCoverDraft;
+  const image = document.getElementById('profile-cover-preview-image');
+  const metrics = profileCoverImageMetrics();
+  if (!draft?.file || !image || !metrics) return;
+  image.classList.add('profile-cover-crop-image');
+  image.style.width = `${metrics.imageWidth}px`;
+  image.style.height = `${metrics.imageHeight}px`;
+  image.style.left = `${-metrics.overflowX * draft.x}px`;
+  image.style.top = `${-metrics.overflowY * draft.y}px`;
+}
+function profileFollowCount(uid, field) {
+  if (!uid) return 'غير متاح';
+  const counts = state.followCounts[uid];
+  if (!counts) return '…';
+  if (counts.error) return 'غير متاح';
+  const value = counts[field];
+  return Number.isInteger(value) && value >= 0 ? String(value) : 'غير متاح';
+}
+async function createProfileCoverBlob(draft) {
+  const image = draft?.image;
+  if (!draft?.file || !image?.naturalWidth || !image?.naturalHeight) {
+    throw new Error('تعذر تجهيز صورة الغلاف؛ اختر صورة أخرى وحاول مجددًا.');
+  }
+  const aspect = 1.73;
+  let sourceWidth = image.naturalWidth;
+  let sourceHeight = image.naturalHeight;
+  if (sourceWidth / sourceHeight > aspect) sourceWidth = sourceHeight * aspect;
+  else sourceHeight = sourceWidth / aspect;
+  sourceWidth /= Math.max(1, Number(draft.zoom) || 1);
+  sourceHeight /= Math.max(1, Number(draft.zoom) || 1);
+  const sourceX = Math.max(0, image.naturalWidth - sourceWidth) * Math.min(1, Math.max(0, draft.x));
+  const sourceY = Math.max(0, image.naturalHeight - sourceHeight) * Math.min(1, Math.max(0, draft.y));
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = Math.round(canvas.width / aspect);
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new Error('تعذر معالجة الصورة على هذا الجهاز.');
+  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('تعذر إنشاء صورة الغلاف.')), 'image/jpeg', 0.9);
+  });
+}
+function selectProfileCoverFile(file) {
+  if (!file || state.profileCoverBusy || state.modal?.type !== 'edit-profile') return;
+  if (!file.type.startsWith('image/')) return toast('اختر ملف صورة صالحًا.');
+  if (file.size >= PROFILE_COVER_MAX_BYTES) return toast('يجب أن يكون حجم صورة الغلاف أقل من 10 ميغابايت.');
+  const draft = state.profileCoverDraft;
+  if (!draft) return;
+  if (draft.objectUrl.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
+  const objectUrl = URL.createObjectURL(file);
+  Object.assign(draft, { file, objectUrl, image: null, zoom: 1, x: 0.5, y: 0.5, error: false });
+  const editor = document.getElementById('profile-cover-preview');
+  if (!editor) return;
+  editor.classList.add('has-image', 'is-adjustable');
+  editor.querySelector('.profile-cover-preview-empty')?.remove();
+  editor.querySelector('.profile-cover-crop-hint')?.removeAttribute('hidden');
+  let previewImage = document.getElementById('profile-cover-preview-image');
+  if (!previewImage) {
+    previewImage = document.createElement('img');
+    previewImage.id = 'profile-cover-preview-image';
+    previewImage.alt = 'معاينة غلاف الملف الشخصي';
+    previewImage.draggable = false;
+    editor.prepend(previewImage);
+  }
+  previewImage.src = objectUrl;
+  previewImage.className = 'profile-cover-crop-image';
+  previewImage.style.width = '';
+  previewImage.style.height = '';
+  previewImage.style.left = '';
+  previewImage.style.top = '';
+  const zoomControl = document.getElementById('profile-cover-zoom');
+  if (zoomControl) { zoomControl.disabled = false; zoomControl.value = '1'; }
+  const status = document.getElementById('profile-cover-status');
+  if (status) status.textContent = 'اسحب الصورة داخل الإطار لتحريك القص، واستخدم شريط التقريب لضبطه.';
+  const image = new Image();
+  image.onload = () => {
+    if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return;
+    draft.image = image;
+    updateProfileCoverPreview();
+  };
+  image.onerror = () => {
+    if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return;
+    draft.error = true;
+    const message = document.getElementById('profile-cover-status');
+    if (message) message.textContent = 'تعذر فتح هذه الصورة؛ جرّب صيغة صورة أخرى.';
+    toast('تعذر فتح الصورة المحددة؛ جرّب صورة أخرى.');
+  };
+  image.src = objectUrl;
 }
 function canAccessAdminPanel() {
   if (!state.authUser || !state.roleReady) return false;
@@ -760,7 +903,6 @@ function listItems(title) {
 }
 function morePage() {
   const accountName = currentAccountName();
-  const accountHandle = currentAccountHandle();
   const accountAvatar = currentAccountAvatar();
   const accountCount = knownAccountsForDisplay().length;
   const canAddAccount = accountCount < MAX_KNOWN_ACCOUNTS;
@@ -769,8 +911,8 @@ function morePage() {
     : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
-    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="more-account-handle" dir="ltr">${esc(accountHandle)}</div><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
-    <div class="profile-stats"><button class="profile-stat" data-action="more-item" data-title="المتابعون">— <span class="muted">المتابعون</span></button><button class="profile-stat" data-action="more-item" data-title="أتابع">${state.followed.size} <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
+    <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge">${state.coins} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
+    <div class="profile-stats"><button class="profile-stat" data-action="more-item" data-title="المتابعون"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'followers')}</span> <span class="muted">المتابعون</span></button><button class="profile-stat" data-action="more-item" data-title="أتابع"><span class="profile-stat-count">${profileFollowCount(state.authUser?.uid,'following')}</span> <span class="muted">أتابع</span></button><button class="icon-btn" data-action="search" aria-label="بحث">${icon('search')}</button><button class="icon-btn" data-action="notifications" aria-label="الإشعارات">${icon('bell')}</button></div>
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
     <div class="manufacture-grid">${catHTML}</div>
@@ -793,14 +935,15 @@ const profileTabs = [
 function profileTop(isPublic) {
   const target = isPublic
     ? (state.targetUser || { name: 'عضو انميسا', handle: '', avatar: '' })
-    : { name: currentAccountName(), handle: currentAccountHandle(), avatar: currentAccountAvatar(), cover: '' };
+    : { name: currentAccountName(), handle: '', avatar: currentAccountAvatar(), cover: state.profileCover, uid: state.authUser?.uid || '' };
   const name = target.name || 'عضو انميسا';
-  const handle = target.handle || '';
+  const handle = isPublic ? (target.handle || '') : '';
   const bio = isPublic ? (target.bio || '') : (state.profileBio || '');
   const coverButtons = `<div class="cover-actions"><button data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button data-action="more-item" data-title="الإحصائيات" aria-label="الإحصائيات">${icon('stats')}</button><button data-action="profile-options" aria-label="خيارات الملف الشخصي">${icon('more')}</button></div>`;
-  const counters = isPublic
-    ? `<button class="profile-counter" data-action="more-item" data-title="أتابع"><strong>${esc(target.following ?? '—')}</strong><small>يتابع</small></button><button class="profile-counter" data-action="more-item" data-title="المتابعون"><strong>${esc(target.followers ?? '—')}</strong><small>المتابعين</small></button>`
-    : `<button class="profile-counter" data-action="more-item" data-title="أتابع"><strong>${state.followed.size}</strong><small>أتابع</small></button><button class="profile-counter" data-action="more-item" data-title="المتابعون"><strong>—</strong><small>المتابعون</small></button>`;
+  const countUid = isPublic ? target.uid : state.authUser?.uid;
+  const followingCount = profileFollowCount(countUid, 'following');
+  const followersCount = profileFollowCount(countUid, 'followers');
+  const counters = `<button class="profile-counter" data-action="more-item" data-title="أتابع"><strong>${esc(followingCount)}</strong><small>${isPublic?'يتابع':'أتابع'}</small></button><button class="profile-counter" data-action="more-item" data-title="المتابعون"><strong>${esc(followersCount)}</strong><small>المتابعون</small></button>`;
   const publicActions = `<div class="external-actions"><button class="follow-main" data-action="follow" data-user="${esc(name)}" data-uid="${esc(target.uid || '')}">${icon('following')}<span>${state.followed.has(name) || (target.uid && state.followedUids.has(target.uid)) ? 'إلغاء المتابعة' : 'متابعة'}</span></button><button class="external-icon" data-action="toggle-user-notifications" data-user="${esc(name)}" aria-label="${state.mutedUsers.has(name)?'تفعيل الإشعارات':'كتم الإشعارات'}" aria-pressed="${state.mutedUsers.has(name)}">${icon('bell')}</button><button class="external-icon" data-action="open-profile-chat" data-user="${esc(name)}" aria-label="مراسلة">${icon('chat')}</button><button class="external-icon gift" data-action="more-item" data-title="متجر العناصر" aria-label="إرسال هدية">🎁</button></div>${target.followsYou ? '<div class="follow-note">يتابعك</div>' : ''}`;
   const bioCard = isPublic
     ? `<div class="profile-bio-card"><div class="profile-bio-title">نبذة</div><div class="profile-bio-line">${icon('info')} <span>${esc(bio || 'لا توجد نبذة بعد.')}</span></div></div>`
@@ -1008,6 +1151,38 @@ const pageRenderers = {
   section: sectionPage,
   admin: () => adminPageMarkup(state.userRole)
 };
+function isFollowCountVisible(uid) {
+  return (['more', 'profile-detail'].includes(state.page) && uid === state.authUser?.uid)
+    || (state.page === 'public-profile' && uid === state.targetUser?.uid);
+}
+function ensureFollowCounts(uid) {
+  const targetUid = String(uid || '').trim();
+  if (!targetUid || !state.authUser?.uid || !state.roleReady || Object.hasOwn(state.followCounts, targetUid) || state.followCountsLoading.has(targetUid)) return;
+  const viewerUid = state.authUser.uid;
+  const requestVersion = (state.followCountsRequests[targetUid] || 0) + 1;
+  state.followCountsRequests[targetUid] = requestVersion;
+  state.followCountsLoading.add(targetUid);
+  void loadFollowCounts(targetUid).then(counts => {
+    if (state.authUser?.uid !== viewerUid || state.followCountsRequests[targetUid] !== requestVersion) return;
+    state.followCounts[targetUid] = counts;
+    state.followCountsLoading.delete(targetUid);
+    if (isFollowCountVisible(targetUid)) render(false);
+  }).catch(error => {
+    if (state.authUser?.uid !== viewerUid || state.followCountsRequests[targetUid] !== requestVersion) return;
+    state.followCounts[targetUid] = { error: true };
+    state.followCountsLoading.delete(targetUid);
+    console.warn('Could not load Firebase follow counts:', error?.code || error?.message);
+    if (isFollowCountVisible(targetUid)) render(false);
+  });
+}
+function refreshFollowCounts(...uids) {
+  for (const uid of new Set(uids.map(value => String(value || '').trim()).filter(Boolean))) {
+    delete state.followCounts[uid];
+    state.followCountsRequests[uid] = (state.followCountsRequests[uid] || 0) + 1;
+    state.followCountsLoading.delete(uid);
+    ensureFollowCounts(uid);
+  }
+}
 function needsCommunityData() {
   if (['community','reels','profile-detail','public-profile'].includes(state.page)) return true;
   return state.page === 'section' && ['المنشورات المحفوظة','الريلز المحفوظة','المنشورات المخفية','أرشيف المنشورات','الفيديوهات'].includes(state.sectionTitle);
@@ -1034,7 +1209,11 @@ function render(resetScroll = true) {
     syncCompactHeader();
   }
   renderNav();
-  renderModal();
+  if (state.modal?.type !== 'edit-profile') renderModal();
+  const followCountUid = state.page === 'public-profile'
+    ? state.targetUser?.uid
+    : ['more', 'profile-detail'].includes(state.page) ? state.authUser?.uid : '';
+  if (followCountUid) ensureFollowCounts(followCountUid);
   if (state.page === 'admin') void mountAdminPanel(state.userRole);
   if (needsCommunityData() && state.authUser && !state.cloudPostsLoaded && !state.cloudPostsLoading) {
     const uid = state.authUser.uid;
@@ -1107,6 +1286,7 @@ function navigate(page) {
   if (page === 'community') state.cloudPostsLoaded = false;
   if (page === 'more') state.page = 'more';
   else state.page = page;
+  if (page === 'more') refreshFollowCounts(state.authUser?.uid);
   state.modal = null;
   state.showReactionFor = null;
   render(true);
@@ -1117,6 +1297,7 @@ function openOwnProfile() {
   state.modal = null;
   state.page = 'profile-detail';
   state.profileTab = 'posts';
+  refreshFollowCounts(state.authUser?.uid);
   render(true);
 }
 function openPublicProfile(name) {
@@ -1128,6 +1309,7 @@ function openPublicProfile(name) {
   const sourcePost = userPosts[0];
   const directoryUser = [...members, ...groupMembers, ...chats, ...stories].find(user => user.name === requestedName);
   if (sourcePost?.ownerUid && sourcePost.ownerUid === state.authUser?.uid) return openOwnProfile();
+  if (sourcePost?.ownerUid) return openPublicProfileByUid(sourcePost.ownerUid);
   state.targetUser = {
     name: requestedName || 'عضو انميسا',
     handle: directoryUser?.userHandle || ((directoryUser?.handle || '').startsWith('@') ? directoryUser.handle : '') || sourcePost?.handle || '',
@@ -1157,6 +1339,7 @@ function openPublicProfileByUid(uid, { incoming = false } = {}) {
     state.modal = null;
     state.page = 'public-profile';
     state.profileTab = 'posts';
+    refreshFollowCounts(targetUid);
     render(true);
   }).catch(error => {
     console.warn('Could not load a public profile link:', error?.code || error?.message);
@@ -1178,6 +1361,7 @@ function backFromDetail() {
   render(true);
 }
 function setModal(type, data = {}) {
+  if (state.modal?.type === 'edit-profile' && type !== 'edit-profile') disposeProfileCoverDraft();
   state.modal = { type, ...data };
   renderModal();
 }
@@ -1186,7 +1370,14 @@ function focusSearchInput(selector) {
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(focus);
   else setTimeout(focus,0);
 }
-function closeModal() { state.modal = null; renderModal(); }
+function closeModal() {
+  if (state.profileCoverBusy && state.modal?.type === 'edit-profile') return;
+  const wasEditingProfile = state.modal?.type === 'edit-profile';
+  if (wasEditingProfile) disposeProfileCoverDraft();
+  state.modal = null;
+  renderModal();
+  if (wasEditingProfile) render(false);
+}
 function incomingObjectLink() {
   const pathMatch = String(location.pathname || '').match(/^\/(profile|post|group)\/(.+)\/?$/);
   const hash = String(location.hash || '');
@@ -1707,6 +1898,24 @@ function selectComposerLink(type, id) {
   refreshComposerLinkPicker();
   void loadComposerLinkResults();
 }
+function profileCoverEditorMarkup() {
+  const draft = state.profileCoverDraft || { objectUrl: state.profileCover || '', file: null, zoom: 1 };
+  const hasImage = Boolean(draft.objectUrl);
+  const canAdjust = Boolean(draft.file);
+  const status = canAdjust
+    ? 'اسحب الصورة داخل الإطار لتحريك القص، واستخدم شريط التقريب لضبطه.'
+    : hasImage ? 'اختر صورة جديدة من الهاتف لمعاينة الغلاف وضبط القص.' : 'اختر صورة من الهاتف لتظهر هنا معاينة الغلاف.';
+  const previewImage = hasImage
+    ? `<img id="profile-cover-preview-image" class="${canAdjust?'profile-cover-crop-image':''}" src="${esc(draft.objectUrl)}" alt="معاينة غلاف الملف الشخصي" draggable="false">`
+    : `<div class="profile-cover-preview-empty">${icon('background')}<span>معاينة غلاف الملف الشخصي</span></div>`;
+  return `<div class="profile-cover-editor">
+    <input class="chat-file-input" type="file" id="profile-cover-input" accept="image/*" tabindex="-1" aria-hidden="true">
+    <div class="profile-cover-preview ${hasImage?'has-image':''} ${canAdjust?'is-adjustable':''}" id="profile-cover-preview">${previewImage}<span class="profile-cover-crop-hint" ${canAdjust?'':'hidden'}>اسحب الصورة لتحريكها</span></div>
+    <div class="profile-cover-editor-actions"><button type="button" class="profile-cover-choose" data-action="profile-cover-choose">${icon('image')}<span>${hasImage?'اختيار صورة أخرى من الهاتف':'اختيار صورة من الهاتف'}</span></button><small id="profile-cover-status" role="status">${status}</small></div>
+    <label class="profile-cover-zoom-label" for="profile-cover-zoom"><span>ضبط التقريب</span><input type="range" id="profile-cover-zoom" data-bind="profile-cover-zoom" min="1" max="3" step="0.01" value="${Number(draft.zoom) || 1}" aria-label="تقريب صورة الغلاف" ${canAdjust?'':'disabled'}></label>
+    <p class="profile-cover-crop-help">حرّك الصورة داخل الإطار لاختيار الجزء الظاهر. سيتم حفظ القصّ كما يظهر في المعاينة.</p>
+  </div>`;
+}
 function renderModal() {
   const root = document.getElementById('modal-root');
   if (!state.modal) { root.innerHTML = ''; return; }
@@ -1754,7 +1963,7 @@ function renderModal() {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet detail-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${esc(item.type||item.kind||'تفاصيل')}</span><button class="sheet-close" data-action="close-modal">×</button></div>${image ? `<img src="${ASSET(image)}" alt="${esc(item.title||item.name)}">` : ''}<h3>${esc(item.title||item.name)}</h3>${subtitle ? `<p class="sheet-subtitle">${esc(subtitle)}</p>` : ''}${citation ? `<p class="sheet-subtitle">${esc(citation)}</p>` : ''}${description ? `<p>${esc(description)}</p>` : ''}<div class="detail-actions"><button class="detail-primary" data-action="toggle-favorite">${isFavorite(item)?'إزالة من المفضلة':'إضافة إلى المفضلة'}</button>${['anime','manga'].includes(item.kind)?`<button class="detail-secondary" data-action="add-to-library">${inLibrary?'موجود في قائمتك ✓':'إضافة إلى قائمتي'}</button>`:''}${externalLink}</div><small class="detail-key">${esc(key)}</small></section></div>`;
   } else if (type === 'edit-profile') {
     const name = state.authUser?.displayName || '';
-    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="edit-profile" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل الملف الشخصي</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><label class="form-field-label">الاسم الظاهر<input name="displayName" value="${esc(name)}" maxlength="60" required></label><label class="form-field-label">نبذة قصيرة<textarea name="bio" maxlength="180" placeholder="اكتب نبذة عنك">${esc(state.profileBio)}</textarea></label><button class="detail-primary" type="submit">حفظ التغييرات</button></form></div>`;
+    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet edit-profile-sheet" data-form="edit-profile" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل الملف الشخصي</span><button type="button" class="sheet-close" data-action="close-modal" aria-label="إغلاق تعديل الملف">×</button></div><label class="form-field-label">الاسم الظاهر<input name="displayName" value="${esc(name)}" maxlength="60" required></label><label class="form-field-label">نبذة قصيرة<textarea name="bio" maxlength="180" placeholder="اكتب نبذة عنك">${esc(state.profileBio)}</textarea></label><div class="form-field-label profile-cover-field"><span>غلاف الملف الشخصي</span>${profileCoverEditorMarkup()}</div><button class="detail-primary profile-save-button" type="submit">حفظ التغييرات</button></form></div>`;
   } else if (type === 'create-review') {
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="review" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>كتابة مراجعة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><label class="form-field-label">نوع العمل<select name="kind"><option value="anime">أنمي</option><option value="manga">مانجا</option></select></label><label class="form-field-label">اسم العمل<input name="title" maxlength="100" placeholder="اسم الأنمي أو المانجا" required></label><label class="form-field-label">التقييم<select name="rating"><option value="5">٥ نجوم</option><option value="4">٤ نجوم</option><option value="3">٣ نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select></label><label class="form-field-label">مراجعتك<textarea name="review" maxlength="1200" placeholder="اكتب رأيك..." required></textarea></label><button class="detail-primary" type="submit">نشر المراجعة</button></form></div>`;
   } else if (type === 'section-search') {
@@ -1903,6 +2112,7 @@ function renderModal() {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet"><div class="sheet-handle"></div><div class="sheet-title">${esc(type)}</div></section></div>`;
   }
   root.innerHTML = html;
+  if (type === 'edit-profile') updateProfileCoverPreview();
 }
 
 function openGroup(index, groupId = '') {
@@ -1981,6 +2191,7 @@ function toggleLike(id) {
 }
 function toggleFollow(name, targetUid = '') {
   if (!name && !targetUid) return;
+  const actorUid = state.authUser?.uid || '';
   if (targetUid) {
     if (!state.roleReady || state.userRole === 'guest') return toast('تحتاج إلى رتبة عضو للتفاعل.');
     if (targetUid === state.authUser?.uid) return;
@@ -1990,11 +2201,14 @@ function toggleFollow(name, targetUid = '') {
     persistUserData();
     render(false);
     void toggleCloudFollow(targetUid).then(result => {
+      if (state.authUser?.uid !== actorUid) return;
       if (result.following) { state.followedUids.add(targetUid); state.followed.add(targetUid); }
       else { state.followedUids.delete(targetUid); state.followed.delete(targetUid); }
+      refreshFollowCounts(targetUid, state.authUser?.uid);
       persistUserData();
       render(false);
     }).catch(error => {
+      if (state.authUser?.uid !== actorUid) return;
       if (wasFollowing) state.followedUids.add(targetUid); else state.followedUids.delete(targetUid);
       if (wasFollowing) state.followed.add(targetUid); else state.followed.delete(targetUid);
       persistUserData();
@@ -2129,6 +2343,7 @@ function bootstrapFirebaseRole(user) {
       if (['public', 'private'].includes(profile?.visibility)) {
         state.appSettings.privateProfile = profile.visibility === 'private';
         if (typeof profile.bio === 'string') state.profileBio = profile.bio;
+        state.profileCover = typeof profile.coverURL === 'string' ? profile.coverURL : '';
         persistUserData();
       }
     } catch (error) { console.warn('Firebase profile bootstrap was not completed:', error?.code || error?.message); }
@@ -2619,7 +2834,8 @@ function handleAction(action, button) {
     case 'play-reel': state.currentReelId=button.dataset.id||''; state.page='reels'; render(true); break;
     case 'open-article': openItemDetail('article',button.dataset.id||''); break;
     case 'open-event': openSection('الفعاليات'); break;
-    case 'edit-profile': setModal('edit-profile'); break;
+    case 'edit-profile': beginEditProfile(); break;
+    case 'profile-cover-choose': document.getElementById('profile-cover-input')?.click(); break;
     case 'settings': openSection('الإعدادات'); break;
     case 'profile-options': setModal('profile-options'); break;
     case 'more-item': {
@@ -2757,6 +2973,12 @@ document.addEventListener('keydown', (event) => {
 });
 document.addEventListener('input', (event) => {
   const target = event.target;
+  if (target.id === 'profile-cover-zoom') {
+    if (state.profileCoverDraft?.file) {
+      state.profileCoverDraft.zoom = Math.min(3, Math.max(1, Number(target.value) || 1));
+      updateProfileCoverPreview();
+    }
+  }
   if (target.dataset.bind === 'compose-text') {
     state.composer.text = target.value;
     state.composer.mentions = state.composer.mentions.filter(mention => target.value.includes(`@${mention.name}`));
@@ -2814,8 +3036,47 @@ document.addEventListener('input', (event) => {
     if (next) { next.focus(); next.setSelectionRange(valueLength,valueLength); }
   }
 });
+document.addEventListener('pointerdown', event => {
+  if (state.profileCoverBusy) return;
+  const editor = event.target?.closest?.('#profile-cover-preview');
+  const metrics = profileCoverImageMetrics();
+  if (!editor || !metrics) return;
+  const draft = state.profileCoverDraft;
+  state.profileCoverDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: draft.x,
+    y: draft.y,
+    overflowX: metrics.overflowX,
+    overflowY: metrics.overflowY
+  };
+  editor.setPointerCapture?.(event.pointerId);
+  event.preventDefault();
+});
+document.addEventListener('pointermove', event => {
+  const drag = state.profileCoverDrag;
+  const draft = state.profileCoverDraft;
+  if (!drag || !draft || drag.pointerId !== event.pointerId) return;
+  draft.x = drag.overflowX > 0 ? Math.min(1, Math.max(0, drag.x - (event.clientX - drag.startX) / drag.overflowX)) : 0.5;
+  draft.y = drag.overflowY > 0 ? Math.min(1, Math.max(0, drag.y - (event.clientY - drag.startY) / drag.overflowY)) : 0.5;
+  updateProfileCoverPreview();
+  event.preventDefault();
+});
+for (const eventName of ['pointerup', 'pointercancel']) {
+  document.addEventListener(eventName, event => {
+    if (state.profileCoverDrag?.pointerId === event.pointerId) state.profileCoverDrag = null;
+  });
+}
+window.addEventListener('resize', updateProfileCoverPreview);
 document.addEventListener('change', (event) => {
   const input = event.target;
+  if (input.id === 'profile-cover-input') {
+    const profileCoverFile = input.files?.[0];
+    input.value = '';
+    if (profileCoverFile) selectProfileCoverFile(profileCoverFile);
+    return;
+  }
   const file = input.files?.[0];
   if (!file) return;
   const url = URL.createObjectURL(file);
@@ -2917,25 +3178,57 @@ document.addEventListener('submit', (event) => {
     renderModal();
     toast('تم إضافة تعليقك');
   } else if (form.dataset.form === 'edit-profile') {
-    const data=new FormData(form);
-    const displayName=String(data.get('displayName')||'').trim();
-    const bio=String(data.get('bio')||'').trim();
-    if(!displayName)return toast('اكتب اسمًا صالحًا.');
+    const data = new FormData(form);
+    const displayName = String(data.get('displayName') || '').trim();
+    const bio = String(data.get('bio') || '').trim();
+    if (!displayName) return toast('اكتب اسمًا صالحًا.');
+    if (state.profileCoverBusy) return;
     const uid = state.authUser.uid;
-    void updateCurrentUserProfile(displayName).then(async()=>{
-      if(state.authUser?.uid !== uid)return;
-      state.authUser.displayName=displayName;
-      state.profileBio=bio;
-      persistUserData();
-      closeModal();
-      render(false);
+    const submitButton = form.querySelector('[type="submit"]');
+    const formControls = [...form.querySelectorAll('button,input,textarea,select')];
+    const previousDisabled = formControls.map(control => control.disabled);
+    state.profileCoverBusy = true;
+    for (const control of formControls) control.disabled = true;
+    if (submitButton) submitButton.textContent = 'جارٍ رفع الصورة وحفظ التغييرات…';
+    void (async () => {
       try {
-        await callFirebaseFunction('updateUserProfile', { displayName, bio });
+        let coverURL = '';
+        const draft = state.profileCoverDraft;
+        if (draft?.file) {
+          const blob = await createProfileCoverBlob(draft);
+          const suffix = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+          const path = `profiles/${uid}/cover-${Date.now()}-${suffix}.jpg`;
+          const uploaded = await uploadBytes(firebaseStorageRef(storage, path), blob, {
+            contentType: 'image/jpeg',
+            cacheControl: 'public,max-age=3600'
+          });
+          coverURL = await getDownloadURL(uploaded.ref);
+        }
+        if (state.authUser?.uid !== uid) return;
+        await callFirebaseFunction('updateUserProfile', {
+          displayName,
+          bio,
+          ...(coverURL ? { coverURL } : {})
+        });
+        if (state.authUser?.uid !== uid) return;
+        try { await updateCurrentUserProfile(displayName); }
+        catch (error) { console.warn('Firebase already saved the profile name; local auth refresh was deferred:', error?.code || error?.message); }
+        if (state.authUser?.uid !== uid) return;
+        state.authUser.displayName = displayName;
+        state.profileBio = bio;
+        if (coverURL) state.profileCover = coverURL;
+        persistUserData();
+        state.profileCoverBusy = false;
+        closeModal();
         toast('تم حفظ الملف الشخصي في Firebase.');
       } catch (error) {
-        toast(`تم تحديث اسم الحساب، لكن تعذرت مزامنة النبذة: ${error.message || 'تحقق من اتصال Firebase.'}`);
+        state.profileCoverBusy = false;
+        if (state.authUser?.uid !== uid) return;
+        formControls.forEach((control, index) => { control.disabled = previousDisabled[index]; });
+        if (submitButton) submitButton.textContent = 'حفظ التغييرات';
+        toast(`تعذر حفظ الملف الشخصي: ${error?.message || 'تحقق من اتصال Firebase ثم حاول مجددًا.'}`);
       }
-    }).catch(error=>toast(firebaseAuthErrorMessage(error)));
+    })();
   } else if (form.dataset.form === 'review') {
     const data=new FormData(form);
     const title=String(data.get('title')||'').trim();
@@ -3003,6 +3296,7 @@ onAuthStateChanged(auth, user => {
   if (nextUser) rememberKnownAccount(nextUser);
   if (nextUser) {
     if (previousUid !== nextUser.uid) {
+      state.modal = null;
       resetUserData();
       restoreUserData(nextUser.uid);
       state.userRole = 'member';

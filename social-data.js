@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -144,6 +145,29 @@ export async function loadPublicGroups() {
   return readPublished('groups', true);
 }
 
+export async function loadFollowCounts(uid) {
+  const profileId = String(uid || '').trim();
+  if (!profileId || profileId.includes('/')) throw new Error('معرّف الملف الشخصي غير صالح.');
+  if (auth.currentUser?.uid === profileId) {
+    const [followersSnapshot, followingSnapshot] = await Promise.all([
+      getCountFromServer(query(collection(db, 'follows'), where('followingUid', '==', profileId))),
+      getCountFromServer(query(collection(db, 'follows'), where('followerUid', '==', profileId)))
+    ]);
+    return {
+      followers: Math.max(0, followersSnapshot.data().count || 0),
+      following: Math.max(0, followingSnapshot.data().count || 0)
+    };
+  }
+  const result = await callFirebaseFunction('getFollowCounts', { targetUid: profileId });
+  const followers = Number(result?.followers);
+  const following = Number(result?.following);
+  if (!Number.isFinite(followers) || !Number.isFinite(following)) throw new Error('تعذر التحقق من أعداد المتابعة.');
+  return {
+    followers: Math.max(0, Math.trunc(followers)),
+    following: Math.max(0, Math.trunc(following))
+  };
+}
+
 export async function loadPublicProfile(uid) {
   const profileId = String(uid || '').trim();
   if (!profileId || profileId.includes('/')) return null;
@@ -177,6 +201,7 @@ export async function loadPublicProfile(uid) {
     uid: profileId,
     name: profile.displayName || 'عضو انميسا',
     avatar: profile.photoURL || '',
+    cover: typeof profile.coverURL === 'string' ? profile.coverURL : '',
     bio: typeof profile.bio === 'string' ? profile.bio : '',
     posts
   };
