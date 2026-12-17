@@ -3205,11 +3205,14 @@ document.addEventListener('submit', (event) => {
           coverURL = await getDownloadURL(uploaded.ref);
         }
         if (state.authUser?.uid !== uid) return;
-        await callFirebaseFunction('updateUserProfile', {
+        const savedProfile = await callFirebaseFunction('updateUserProfile', {
           displayName,
           bio,
           ...(coverURL ? { coverURL } : {})
         });
+        if (coverURL && savedProfile?.coverURL !== coverURL) {
+          throw new Error('لم يؤكد Firebase حفظ الغلاف؛ يلزم تحديث خدمة الملف الشخصي قبل اعتماد الصورة.');
+        }
         if (state.authUser?.uid !== uid) return;
         try { await updateCurrentUserProfile(displayName); }
         catch (error) { console.warn('Firebase already saved the profile name; local auth refresh was deferred:', error?.code || error?.message); }
