@@ -10,6 +10,7 @@ import {
 import { adminPageMarkup, mountAdminPanel } from '../../admin.js';
 import { isAdminPortalRole, shouldAttemptOwnerClaim } from '../access.js';
 import '../../style.css';
+import './admin.css';
 import './portal.css';
 
 const elements = {

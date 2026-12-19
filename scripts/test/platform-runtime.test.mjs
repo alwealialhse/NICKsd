@@ -84,10 +84,13 @@ test('Vercel browser requests use a same-origin API proxy while the server still
 test('the application has no embedded admin entry; the standalone portal uses server roles and the same-origin API', () => {
   const app = readFileSync(resolve(root, 'script.js'), 'utf8');
   const appMarkup = readFileSync(resolve(root, 'index.html'), 'utf8');
+  const appStyles = readFileSync(resolve(root, 'style.css'), 'utf8');
   const portal = readFileSync(resolve(root, 'admin-portal/src/main.js'), 'utf8');
   const portalConfig = readFileSync(resolve(root, 'admin-portal/vite.config.js'), 'utf8');
   assert.doesNotMatch(app, /import\(['"]\.\/admin\.js['"]\)|adminPageMarkup|mountAdminPanel|data-action=\"open-admin\"/);
   assert.doesNotMatch(appMarkup, /global-admin-control|data-action=\"open-admin\"/);
+  assert.doesNotMatch(appStyles, /\.admin-page|\.admin-tabs|\.admin-pane/);
+  assert.match(portal, /import '\.\/admin\.css'/);
   assert.match(portal, /callAppApi\('getCurrentUserRole'\)/);
   assert.match(portal, /Authorization is based only on the role returned by the authenticated server API/);
   assert.match(portal, /adminPageMarkup\(role, 'overview'\)/);
