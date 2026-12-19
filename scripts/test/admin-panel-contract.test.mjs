@@ -7,15 +7,15 @@ const admin = readFileSync(resolve('admin.js'), 'utf8');
 const app = readFileSync(resolve('script.js'), 'utf8');
 const api = readFileSync(resolve('supabase/functions/app-api/index.ts'), 'utf8');
 
-test('More exposes administration to authorized roles and lets the verified owner request the server-side claim', () => {
-  assert.match(app, /const showAdminEntry = canAccessAdminPanel\(\) \|\| canRequestOwnerAdminAccess\(\)/);
-  assert.match(app, /showAdminEntry \? 'الإدارة' : 'التصنيفات'/);
-  assert.match(app, /data-title="أعلى المساهمين"/);
-  assert.match(app, /data-action="open-admin"/);
-  assert.match(app, /function canAccessAdminPanel\(\) \{\s*if \(!state\.authUser \|\| !state\.roleReady\) return false;/);
-  assert.match(app, /function canRequestOwnerAdminAccess\(\) \{\s*return Boolean\(state\.authUser[\s\S]*?state\.authUser\.emailVerified === true\)/);
-  assert.match(app, /case 'open-admin':\s*if \(canAccessAdminPanel\(\)\) openAdminPanelPage\(\);\s*else if \(canRequestOwnerAdminAccess\(\)\) void requestOwnerAdminAccess\(\)/);
-  assert.match(app, /const claim = await callAppApi\('claimProjectOwner'\)/);
+test('administration is no longer embedded in NICKsd and the standalone portal still invokes the server owner flow', () => {
+  const appMarkup = readFileSync(resolve('index.html'), 'utf8');
+  const portal = readFileSync(resolve('admin-portal/src/main.js'), 'utf8');
+  assert.doesNotMatch(app, /import\(['"]\.\/admin\.js['"]\)|adminPageMarkup|mountAdminPanel|data-action=\"open-admin\"|adminAccessDirectory/);
+  assert.doesNotMatch(appMarkup, /global-admin-control|data-action=\"open-admin\"/);
+  assert.match(app, /bootstrapStep\('owner-claim', \(\) => callAppApi\('claimProjectOwner'\)\)/);
+  assert.match(portal, /callAppApi\('claimProjectOwner'\)/);
+  assert.match(portal, /callAppApi\('getCurrentUserRole'\)/);
+  assert.match(portal, /isAdminPortalRole\(role\)/);
   assert.match(api, /if \(action === 'claimProjectOwner'\) \{\s*const \{ uid, profile, user: currentUser \} = await requireUid\(user\)/);
 });
 

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080b10">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="description" content="بوابة إدارة انميسا المستقلة — إدارة التطبيق والصلاحيات والمحافظ.">
+  <title>بوابة إدارة انميسا</title>
+</head>
+<body>
+  <div class="admin-portal-app" id="admin-portal-app">
+    <header class="portal-topbar">
+      <a class="portal-brand" href="/" aria-label="بوابة إدارة انميسا">
+        <span class="portal-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+        </span>
+        <span class="portal-brand-copy"><strong>انميسا</strong><small>بوابة الإدارة المستقلة</small></span>
+      </a>
+      <div class="portal-topbar-actions">
+        <span class="portal-secure-badge"><span aria-hidden="true"></span> اتصال آمن</span>
+        <button id="portal-sign-out" class="portal-sign-out" type="button" hidden>تسجيل الخروج</button>
+      </div>
+    </header>
+
+    <main class="portal-main">
+      <section id="portal-loading" class="portal-state-card" role="status" aria-live="polite">
+        <span class="portal-spinner" aria-hidden="true"></span>
+        <h1>جار التحقق من جلسة الدخول</h1>
+        <p>لن تظهر أدوات الإدارة إلا بعد التحقق من صلاحيتك على الخادم.</p>
+      </section>
+
+      <section id="portal-login" class="portal-login-card" aria-labelledby="portal-login-title" hidden>
+        <div class="portal-login-art" aria-hidden="true">
+          <span class="portal-login-orbit orbit-one"></span>
+          <span class="portal-login-orbit orbit-two"></span>
+          <span class="portal-login-shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></svg></span>
+        </div>
+        <p class="portal-eyebrow">ANMESSA · ADMIN PORTAL</p>
+        <h1 id="portal-login-title">إدارة التطبيق من مكان واحد</h1>
+        <p class="portal-login-copy">سجّل الدخول بحساب Google المرتبط بصلاحية إدارية. يتم التحقق من الدور عبر Supabase قبل تحميل أي أداة.</p>
+        <button id="portal-google-sign-in" class="portal-google-button" type="button">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.73 17.74 9.5 24 9.5Z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.42-4.55H24v9.02h12.88c-.57 2.96-2.24 5.48-4.72 7.18l7.62 5.91c4.45-4.11 7.2-10.17 7.2-17.56Z"/><path fill="#FBBC05" d="M10.53 28.59a14.45 14.45 0 0 1 0-9.18l-7.98-6.19a23.98 23.98 0 0 0 0 21.56l7.98-6.19Z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.9-5.8l-7.62-5.91c-2.12 1.42-4.84 2.26-8.28 2.26-6.26 0-11.57-4.23-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z"/></svg>
+          <span>المتابعة باستخدام Google</span>
+        </button>
+        <p id="portal-login-error" class="portal-inline-error" role="alert" hidden></p>
+        <p class="portal-login-footnote">تسجيل الدخول وحده لا يمنح صلاحية؛ الرتب محفوظة ومتحقق منها خادميًا.</p>
+      </section>
+
+      <section id="portal-problem" class="portal-state-card portal-problem-card" role="alert" hidden>
+        <span class="portal-problem-icon" aria-hidden="true">!</span>
+        <h1 id="portal-problem-title">تعذر التحقق من الصلاحية</h1>
+        <p id="portal-problem-message"></p>
+        <div class="portal-problem-actions">
+          <button id="portal-retry" class="portal-primary-button" type="button">إعادة المحاولة</button>
+          <button id="portal-problem-sign-out" class="portal-secondary-button" type="button">تسجيل الخروج</button>
+        </div>
+      </section>
+
+      <section id="portal-denied" class="portal-state-card portal-denied-card" role="status" hidden>
+        <span class="portal-denied-icon" aria-hidden="true">×</span>
+        <h1>هذا الحساب لا يملك صلاحية إدارية</h1>
+        <p>تم التحقق من الحساب، لكن رتبته الحالية لا تسمح بدخول بوابة الإدارة.</p>
+        <dl class="portal-account-details"><div><dt>الحساب</dt><dd id="portal-denied-email" dir="ltr"></dd></div><div><dt>الرتبة</dt><dd id="portal-denied-role"></dd></div></dl>
+        <button id="portal-denied-sign-out" class="portal-secondary-button" type="button">تسجيل الخروج</button>
+      </section>
+
+      <section id="portal-admin" class="portal-admin-shell" aria-label="أدوات إدارة انميسا" hidden>
+        <div id="portal-admin-mount"></div>
+      </section>
+    </main>
+    <footer class="portal-footer"><span>انميسا · لوحة إدارة منفصلة عن التطبيق</span><span>كل إجراء حساس يخضع لتحقق الخادم وسجل التدقيق</span></footer>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -41,23 +41,6 @@ import {
   toggleCloudPostLike
 } from './social-data.js';
 
-let adminPanelModule = null;
-let adminPanelModulePromise = null;
-function loadAdminPanelModule() {
-  if (!adminPanelModulePromise) {
-    adminPanelModulePromise = import('./admin.js')
-      .then(module => {
-        adminPanelModule = module;
-        return module;
-      })
-      .catch(error => {
-        adminPanelModulePromise = null;
-        throw error;
-      });
-  }
-  return adminPanelModulePromise;
-}
-
 const ASSET = (name) => {
   const value = String(name || '');
   if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
@@ -203,19 +186,12 @@ const state = {
   userDataSyncReady: false,
   userRole: 'guest',
   roleReady: false,
-  adminAccessPeople: null,
-  adminAccessPeopleLoading: false,
-  adminAccessPeopleError: '',
-  adminAccessPeopleUid: '',
-  adminAccessPeopleRequest: 0,
   followListUid: '',
   followListKind: 'followers',
   followListPeople: null,
   followListLoading: false,
   followListError: '',
   followListRequest: 0,
-  ownerClaimNotice: '',
-  ownerClaimLoading: false,
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
@@ -469,7 +445,6 @@ async function refreshLocalPostMedia(uid) {
 }
 function resetUserData() {
   stopChatMessageSubscription();
-  clearAdminAccessDirectory();
   clearFollowList();
   resetUserCollections();
   resetComposerState();
@@ -913,66 +888,6 @@ function selectProfileCoverFile(file) {
   };
   image.src = objectUrl;
 }
-function canAccessAdminPanel() {
-  if (!state.authUser || !state.roleReady) return false;
-  if (['moderator', 'admin'].includes(state.userRole)) return true;
-  return state.userRole === 'owner'
-    && state.authUser.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL
-    && state.authUser.emailVerified === true;
-}
-function canRequestOwnerAdminAccess() {
-  return Boolean(state.authUser
-    && state.authUser.disabled !== true
-    && state.authUser.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL
-    && state.authUser.emailVerified === true);
-}
-function openAdminPanelPage() {
-  if (state.page !== 'admin') state.returnPage = state.page;
-  state.page = 'admin';
-  state.modal = null;
-  render(true);
-}
-async function requestOwnerAdminAccess() {
-  if (!canRequestOwnerAdminAccess() || state.ownerClaimLoading) return;
-  const sessionId = state.authSessionId;
-  state.ownerClaimLoading = true;
-  state.ownerClaimNotice = '';
-  render(false);
-  try {
-    const claim = await callAppApi('claimProjectOwner');
-    if (state.authSessionId !== sessionId || !canRequestOwnerAdminAccess()) return;
-    if (claim?.role !== 'owner' || !claim?.uid) throw new Error('تعذر تأكيد صلاحية المالك في Supabase.');
-    const authUserId = state.authUser.authUid || state.authUser.id;
-    roleBootstrapByUid.set(sessionId, Promise.resolve('owner'));
-    state.authUser = setCurrentUserProfile({
-      uid: String(claim.uid), authUserId, email: state.authUser.email,
-      displayName: state.authUser.displayName || '', photoURL: state.authUser.photoURL || '',
-      role: 'owner', disabled: false
-    });
-    state.userRole = 'owner';
-    state.roleReady = true;
-    state.ownerClaimNotice = '';
-    state.ownerClaimLoading = false;
-    openAdminPanelPage();
-    toast('تم تفعيل صلاحية لوحة الإدارة عبر Supabase.');
-  } catch (error) {
-    if (state.authSessionId !== sessionId) return;
-    state.ownerClaimNotice = authErrorMessage(error);
-    state.ownerClaimLoading = false;
-    toast(authErrorMessage(error));
-    render(false);
-  }
-}
-function canViewAdminAccessDirectory() {
-  return canAccessAdminPanel() && ['admin', 'owner'].includes(state.userRole);
-}
-function clearAdminAccessDirectory() {
-  state.adminAccessPeopleRequest += 1;
-  state.adminAccessPeople = null;
-  state.adminAccessPeopleLoading = false;
-  state.adminAccessPeopleError = '';
-  state.adminAccessPeopleUid = '';
-}
 function clearFollowList() {
   state.followListRequest += 1;
   state.followListUid = '';
@@ -1048,15 +963,8 @@ const categories = [
 function renderNav() {
   const nav = document.getElementById('app-nav');
   const accountAvatar = currentAccountAvatar();
-  const hidden = ['profile-detail', 'public-profile', 'follow-list', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section', 'admin'].includes(state.page);
+  const hidden = ['profile-detail', 'public-profile', 'follow-list', 'rules', 'chatroom', 'grouproom', 'group-members', 'auth', 'auth-loading', 'section'].includes(state.page);
   nav.classList.toggle('hidden', hidden || !state.authUser);
-  const adminControl = document.getElementById('global-admin-control');
-  if (adminControl) {
-    const visible = canAccessAdminPanel() && ['home', 'community', 'chats', 'reels', 'more'].includes(state.page);
-    adminControl.classList.toggle('hidden', !visible);
-    adminControl.setAttribute('aria-hidden', String(!visible));
-    adminControl.tabIndex = visible ? 0 : -1;
-  }
   const active = state.page === 'community' ? 'community' : state.page === 'chats' || state.page === 'chatroom' || state.page === 'grouproom' || state.page === 'group-members' ? 'chats' : state.page === 'reels' ? 'reels' : state.page === 'more' || state.page === 'profile-detail' ? 'more' : 'home';
   const items = [
     { id: 'home', label: 'الرئيسية', icon: 'home' },
@@ -1320,62 +1228,6 @@ function listItems(title) {
   const rows = moreLists[title] || [];
   return `<div class="more-list">${rows.map(([label,ico]) => `<button class="more-list-item" data-action="more-item" data-title="${esc(label)}">${icon(ico)}<span>${esc(label)}</span>${icon('chevron','chevron')}</button>`).join('')}</div>`;
 }
-function adminAccessRoleLabel(role) {
-  return ({ owner: 'المالك', admin: 'مدير', moderator: 'مشرف' })[role] || 'صلاحية إدارية';
-}
-function adminAccessDirectoryContent() {
-  if (state.adminAccessPeopleError) {
-    return `<div class="admin-access-error"><p>تعذر تحميل القائمة. تحقق من اتصال Supabase ثم أعد المحاولة.</p><button type="button" data-action="refresh-admin-directory">إعادة المحاولة</button></div>`;
-  }
-  if (!Array.isArray(state.adminAccessPeople)) return '<p class="admin-access-empty">جار تحميل قائمة الصلاحيات…</p>';
-  if (!state.adminAccessPeople.length) return '<p class="admin-access-empty">لا توجد حسابات فعّالة بصلاحية دخول لوحة الإدارة.</p>';
-  return `<ul class="admin-access-list" aria-live="polite">${state.adminAccessPeople.map(person => `<li class="admin-access-person"><strong>${esc(person.name)}</strong><span class="admin-access-role role-${esc(person.role)}">${esc(adminAccessRoleLabel(person.role))}</span></li>`).join('')}</ul>`;
-}
-function adminAccessDirectory() {
-  if (!canViewAdminAccessDirectory()) return '';
-  return `<section class="admin-access-section" aria-labelledby="admin-access-title">
-    <div class="admin-access-heading"><span class="admin-access-icon">${icon('users')}</span><div><h2 id="admin-access-title">أصحاب صلاحية دخول لوحة الإدارة</h2><p>المشرفون والمديرون والمالك. لا تُعرض بيانات الاتصال أو معرّفات الحساب هنا.</p></div><button type="button" class="admin-access-refresh" data-action="refresh-admin-directory" aria-label="تحديث القائمة" title="تحديث القائمة" ${state.adminAccessPeopleLoading ? 'disabled' : ''}>${icon('refresh')}</button></div>
-    ${state.adminAccessPeopleLoading && Array.isArray(state.adminAccessPeople) ? '<p class="admin-access-refreshing">جار تحديث القائمة…</p>' : ''}
-    ${adminAccessDirectoryContent()}
-  </section>`;
-}
-async function loadAdminAccessDirectory(force = false) {
-  if (!canViewAdminAccessDirectory()) return;
-  const uid = state.authUser.uid;
-  if (state.adminAccessPeopleLoading) return;
-  if (!force && state.adminAccessPeopleUid === uid && (Array.isArray(state.adminAccessPeople) || state.adminAccessPeopleError)) return;
-
-  const requestId = ++state.adminAccessPeopleRequest;
-  state.adminAccessPeopleLoading = true;
-  state.adminAccessPeopleError = '';
-  state.adminAccessPeopleUid = uid;
-  try {
-    const people = [];
-    let pageToken;
-    do {
-      const result = await callAppApi('listAdminUsers', {
-        pageSize: 1000,
-        ...(pageToken ? { pageToken } : {})
-      });
-      if (state.adminAccessPeopleRequest !== requestId || state.authUser?.uid !== uid || !canViewAdminAccessDirectory()) return;
-      for (const user of Array.isArray(result?.users) ? result.users : []) {
-        if (user.disabled || !['moderator', 'admin', 'owner'].includes(user.role)) continue;
-        people.push({ name: String(user.displayName || '').trim() || 'مستخدم بدون اسم', role: user.role });
-      }
-      pageToken = result?.nextPageToken || undefined;
-    } while (pageToken);
-    const order = { owner: 0, admin: 1, moderator: 2 };
-    state.adminAccessPeople = people.sort((first, second) => order[first.role] - order[second.role] || first.name.localeCompare(second.name, 'ar'));
-  } catch (error) {
-    if (state.adminAccessPeopleRequest !== requestId || state.authUser?.uid !== uid) return;
-    state.adminAccessPeopleError = error?.code || error?.message || 'unknown-error';
-    console.warn('Could not load Supabase admin access directory:', state.adminAccessPeopleError);
-  } finally {
-    if (state.adminAccessPeopleRequest !== requestId) return;
-    state.adminAccessPeopleLoading = false;
-    if (state.authUser?.uid === uid && state.page === 'more') render(false);
-  }
-}
 function walletBalanceText() {
   if (state.walletStatus === 'ready') return new Intl.NumberFormat('en-US').format(state.coins);
   if (state.walletStatus === 'error') return 'غير متاح';
@@ -1401,12 +1253,6 @@ function morePage() {
   const accountAvatar = currentAccountAvatar();
   const accountCount = knownAccountsForDisplay().length;
   const canAddAccount = accountCount < MAX_KNOWN_ACCOUNTS;
-  const showAdminEntry = canAccessAdminPanel() || canRequestOwnerAdminAccess();
-  const isDesignatedOwner = canRequestOwnerAdminAccess();
-  const ownerSetupNeeded = isDesignatedOwner && (!state.roleReady || state.userRole !== 'owner');
-  const ownerSetupCard = ownerSetupNeeded
-    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimLoading ? 'جار التحقق من صلاحية المالك عبر Supabase…' : state.ownerClaimNotice || state.authError || 'يمكنك فتح لوحة الإدارة بعد التحقق من صلاحية حساب المالك في Supabase.')}</p><button data-action="retry-owner-claim" ${state.ownerClaimLoading ? 'disabled' : ''}>${state.ownerClaimLoading ? 'جار التحقق…' : 'إعادة المحاولة عبر Supabase'}</button></div>`
-    : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
     <section class="more-account"><button class="more-avatar-button" data-action="open-own-profile" aria-label="الملف الشخصي">${avatar(accountAvatar,accountName,'more-avatar')}</button><div class="more-account-info"><button class="more-account-name" data-action="open-own-profile" style="background:transparent">${esc(accountName)}</button><div class="account-badges"><span class="crown-badge" aria-label="عضو انميسا">♛</span><span class="coin-badge gold-badge" title="${state.walletStatus === 'ready' ? 'رصيد محفظتك المرتبط بحسابك' : 'تعذر عرض رصيد المحفظة'}">${walletBalanceBadgeText()} 🪙</span></div></div><div class="account-utilities"><button type="button" data-action="open-accounts" aria-label="تبديل الحسابات" title="تبديل الحسابات">${icon('refresh')}</button><button type="button" data-action="add-account" aria-label="إضافة حساب" title="إضافة حساب ${accountCount}/${MAX_KNOWN_ACCOUNTS}" ${canAddAccount?'':'disabled'}>${icon('plus')}</button></div></section>
@@ -1414,17 +1260,13 @@ function morePage() {
     <div class="profile-shortcuts"><button class="shortcut-card" data-action="more-item" data-title="متجر العناصر"><span class="emoji">🏪</span><span style="color:#33bae7">متجر العناصر</span></button><button class="shortcut-card" data-action="more-item" data-title="الفعاليات"><span class="emoji">📅</span><span style="color:#f16c6e">الفعاليات</span></button></div>
     ${header('الصناعة')}
     <div class="manufacture-grid">${catHTML}</div>
-    ${header(showAdminEntry ? 'الإدارة' : 'التصنيفات')}
-    ${showAdminEntry
-      ? `<button type="button" class="classification-card admin-classification-card" data-action="open-admin" aria-label="فتح لوحة الإدارة والتحكم" ${state.ownerClaimLoading ? 'disabled' : ''}><span class="classification-admin-icon">${icon('shieldCheck')}</span><span class="classification-copy"><strong>الإدارة والتحكم</strong><small>${isDesignatedOwner && !canAccessAdminPanel() ? 'التحقق من صلاحية المالك عبر Supabase' : 'إدارة التطبيق والصفحات والمستخدمين'}</small></span>${icon('chevron')}</button>`
-      : `<button type="button" class="classification-card" data-action="more-item" data-title="أعلى المساهمين"><span class="trophy-icon">♟</span><span class="classification-copy"><strong>أعلى المساهمين</strong><small>اكتشف أبرز المساهمين في المجتمع.</small></span>${icon('chevron')}</button>`}
+    ${header('التصنيفات')}
+    <button type="button" class="classification-card" data-action="more-item" data-title="أعلى المساهمين"><span class="trophy-icon">♟</span><span class="classification-copy"><strong>أعلى المساهمين</strong><small>اكتشف أبرز المساهمين في المجتمع.</small></span>${icon('chevron')}</button>
     ${header('مكتبتي')}${listItems('مكتبتي')}
     <hr class="section-divider">
     ${header('مجتمعي')}${listItems('مجتمعي')}
     <hr class="section-divider">
     ${header('التطبيق')}${listItems('التطبيق')}
-    ${adminAccessDirectory()}
-    ${ownerSetupCard}
     <button class="premium-banner" data-action="more-item" data-title="اشتراك بريميوم"><span><strong>اشتراك بريميوم</strong><small>استمتع بامتيازات إضافية قريبًا.</small></span><span class="premium-crown">👑</span></button>
   </div>`;
 }
@@ -1970,9 +1812,7 @@ const pageRenderers = {
   'auth-loading': authLoadingPage,
   auth: authPage,
   rules: rulesPage,
-  section: sectionPage,
-  admin: () => adminPanelModule?.adminPageMarkup(state.userRole)
-    || '<section class="admin-panel-loading" role="status" aria-live="polite"><p>جار تحميل لوحة الإدارة…</p></section>'
+  section: sectionPage
 };
 function isFollowCountVisible(uid) {
   return (['more', 'profile-detail'].includes(state.page) && uid === state.authUser?.uid)
@@ -2037,7 +1877,6 @@ function render(resetScroll = true) {
   const previousScroll = screen.scrollTop;
   if (!state.authReady) state.page = 'auth-loading';
   else if (!state.authUser) state.page = 'auth';
-  else if (state.page === 'admin' && !canAccessAdminPanel()) state.page = 'more';
   if (!['chatroom', 'grouproom'].includes(state.page)) stopChatMessageSubscription();
   if (state.page === 'chats' && state.authUser && state.roleReady && state.userRole !== 'guest'
     && !state.chatDataLoaded && !state.chatDataLoading) void loadRemoteChatData();
@@ -2062,20 +1901,6 @@ function render(resetScroll = true) {
     ? state.targetUser?.uid
     : ['more', 'profile-detail'].includes(state.page) ? state.authUser?.uid : '';
   if (followCountUid) ensureFollowCounts(followCountUid);
-  if (state.page === 'admin') {
-    if (adminPanelModule) void adminPanelModule.mountAdminPanel(state.userRole);
-    else {
-      void loadAdminPanelModule().then(() => {
-        if (state.page === 'admin' && canAccessAdminPanel()) render(false);
-      }).catch(error => {
-        if (state.page !== 'admin') return;
-        console.warn('Could not load the Supabase admin panel:', error?.message || error);
-        const currentScreen = document.getElementById('screen');
-        if (currentScreen) currentScreen.innerHTML = '<section class="admin-panel-error" role="alert"><p>تعذر تحميل لوحة الإدارة. أعد فتحها بعد التحقق من الاتصال.</p></section>';
-      });
-    }
-  }
-  if (state.page === 'more' && canViewAdminAccessDirectory()) void loadAdminAccessDirectory();
   if (state.authUser && state.walletStatus === 'idle') {
     const uid = state.authUser.uid;
     state.walletStatus = 'loading';
@@ -2245,12 +2070,6 @@ function openPublicProfileByUid(uid, { incoming = false } = {}) {
 }
 function backFromDetail() {
   if (state.page === 'follow-list') clearFollowList();
-  if (state.page === 'admin') {
-    state.remoteCatalogLoaded = false;
-    state.remoteCatalogLoading = false;
-    state.appConfigLoaded = false;
-    state.appConfigLoading = false;
-  }
   if (state.page === 'chatroom' || state.page === 'grouproom') {
     stopChatMessageSubscription();
     state.page = 'chats';
@@ -3642,9 +3461,7 @@ function bootstrapSupabaseUser(user) {
     if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
       try {
         await bootstrapStep('owner-claim', () => callAppApi('claimProjectOwner'));
-        state.ownerClaimNotice = '';
       } catch (error) {
-        state.ownerClaimNotice = authErrorMessage(error);
         console.warn('Supabase owner bootstrap was not completed:', error?.code || error?.message);
       }
     }
@@ -3710,20 +3527,6 @@ function handleAction(action, button) {
       if (state.page !== 'follow-list' || !state.followListUid) return toast('قائمة المتابعة غير متاحة لهذا الحساب.');
       void loadFollowListPage();
       render(false);
-      break;
-    case 'refresh-admin-directory':
-      if (!canViewAdminAccessDirectory()) return toast('قائمة الصلاحيات متاحة للمدير والمالك فقط.');
-      void loadAdminAccessDirectory(true);
-      render(false);
-      break;
-    case 'open-admin':
-      if (canAccessAdminPanel()) openAdminPanelPage();
-      else if (canRequestOwnerAdminAccess()) void requestOwnerAdminAccess();
-      else return toast('لوحة الإدارة متاحة فقط للحسابات المصرّح لها.');
-      break;
-    case 'retry-owner-claim':
-      if (!canRequestOwnerAdminAccess()) return toast('هذا الإجراء مخصص لحساب المالك الموثّق.');
-      void requestOwnerAdminAccess();
       break;
     case 'home-filter': state.homeAnimeFilter = filter; render(false); break;
     case 'community-tab': state.communityTab = tab; state.showReactionFor = null; render(true); break;
@@ -5122,8 +4925,6 @@ onAuthStateChanged(auth, (user, event) => {
     state.userRole = nextUser ? 'member' : 'guest';
     state.roleReady = false;
     state.authBusy = false;
-    state.ownerClaimNotice = '';
-    state.ownerClaimLoading = false;
     state.lastIncomingLinkKey = '';
     if (nextUser) restoreUserData(nextUser.uid);
   }
@@ -5134,8 +4935,7 @@ onAuthStateChanged(auth, (user, event) => {
     if (state.page === 'auth' || state.page === 'auth-loading') state.page = 'home';
     document.getElementById('app-shell')?.classList.toggle('light-preview', Boolean(state.appSettings.lightMode));
   } else {
-    clearAdminAccessDirectory();
-    clearFollowList();
+      clearFollowList();
     foregroundMessageUnsubscribe?.();
     foregroundMessageUnsubscribe = null;
     if (event === 'SIGNED_OUT') {
@@ -5156,11 +4956,9 @@ onAuthStateChanged(auth, (user, event) => {
     const sessionId = nextSessionId;
     void bootstrapSupabaseUser(nextUser).then(role => {
       if (version !== authStateVersion || state.authSessionId !== sessionId) return;
-      if (!['admin', 'owner'].includes(role)) clearAdminAccessDirectory();
       state.userRole = role;
       state.roleReady = true;
       state.authBusy = false;
-      if (state.page === 'admin' && !canAccessAdminPanel()) state.page = 'more';
       if (state.appSettings.notifications) void connectForegroundMessages();
       void refreshLocalPostMedia(state.authUser?.uid || nextUser.uid);
       persistUserData();

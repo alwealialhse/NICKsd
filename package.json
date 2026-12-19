@@ -10,7 +10,10 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test scripts/test/*.test.mjs"
+    "test": "node --test scripts/test/*.test.mjs",
+    "dev:admin": "vite --config admin-portal/vite.config.js",
+    "build:admin": "vite build --config admin-portal/vite.config.js",
+    "preview:admin": "vite preview --config admin-portal/vite.config.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1"

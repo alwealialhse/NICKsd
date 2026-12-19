@@ -81,10 +81,20 @@ test('Vercel browser requests use a same-origin API proxy while the server still
   assert.doesNotMatch(proxy, /SUPABASE_SERVICE_ROLE_KEY|service_role/i);
 });
 
-test('the admin panel is code-split and only loaded when requested', () => {
+test('the application has no embedded admin entry; the standalone portal uses server roles and the same-origin API', () => {
   const app = readFileSync(resolve(root, 'script.js'), 'utf8');
-  assert.match(app, /import\(['"]\.\/admin\.js['"]\)/);
-  assert.doesNotMatch(app, /import\s*\{\s*adminPageMarkup\s*,\s*mountAdminPanel\s*\}\s*from\s*['"]\.\/admin\.js['"]/);
+  const appMarkup = readFileSync(resolve(root, 'index.html'), 'utf8');
+  const portal = readFileSync(resolve(root, 'admin-portal/src/main.js'), 'utf8');
+  const portalConfig = readFileSync(resolve(root, 'admin-portal/vite.config.js'), 'utf8');
+  assert.doesNotMatch(app, /import\(['"]\.\/admin\.js['"]\)|adminPageMarkup|mountAdminPanel|data-action=\"open-admin\"/);
+  assert.doesNotMatch(appMarkup, /global-admin-control|data-action=\"open-admin\"/);
+  assert.match(portal, /callAppApi\('getCurrentUserRole'\)/);
+  assert.match(portal, /Authorization is based only on the role returned by the authenticated server API/);
+  assert.match(portal, /adminPageMarkup\(role, 'overview'\)/);
+  assert.match(portal, /mountAdminPanel\(role, 'overview'\)/);
+  assert.doesNotMatch(portal, /SUPABASE_SERVICE_ROLE_KEY|service_role/i);
+  assert.match(portalConfig, /root: portalRoot/);
+  assert.match(portalConfig, /outDir: 'dist'/);
 });
 
 test('Supabase local configuration has no hard-coded remote project target', () => {
@@ -117,17 +127,6 @@ test('Supabase Auth supports email registration, password sign-in, recovery, and
   assert.doesNotMatch(edge, /تسجيل الدخول متاح عبر حساب Google فقط/);
 });
 
-test('More shows administration to authorized roles and offers the verified owner a server-checked setup path', () => {
-  const app = readFileSync(resolve(root, 'script.js'), 'utf8');
-  assert.match(app, /const showAdminEntry = canAccessAdminPanel\(\) \|\| canRequestOwnerAdminAccess\(\)/);
-  assert.match(app, /header\(showAdminEntry \? 'الإدارة' : 'التصنيفات'\)/);
-  assert.match(app, /showAdminEntry\s*\?\s*`<button type="button" class="classification-card admin-classification-card" data-action="open-admin"/);
-  assert.match(app, /data-title="أعلى المساهمين"/);
-  assert.match(app, /function canAccessAdminPanel\(\) \{\s*if \(!state\.authUser \|\| !state\.roleReady\) return false;/);
-  assert.match(app, /function canRequestOwnerAdminAccess\(\) \{\s*return Boolean\(state\.authUser[\s\S]*?state\.authUser\.emailVerified === true\)/);
-  assert.match(app, /case 'open-admin':\s*if \(canAccessAdminPanel\(\)\) openAdminPanelPage\(\);\s*else if \(canRequestOwnerAdminAccess\(\)\) void requestOwnerAdminAccess\(\)/);
-  assert.match(app, /const claim = await callAppApi\('claimProjectOwner'\)/);
-});
 
 test('Edge Function transport failures are localized without hiding server authorization errors', () => {
   const client = readFileSync(resolve(root, 'supabase-client.js'), 'utf8');
