@@ -1,6 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    { "source": "/profile/:profileId", "destination": "/index.html" },
+    { "source": "/post/:postId", "destination": "/index.html" },
     { "source": "/group/:groupId", "destination": "/index.html" }
   ]
 }

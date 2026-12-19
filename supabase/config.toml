@@ -1,0 +1,5 @@
+# Local Supabase CLI identifier only. Remote commands must name an approved project explicitly.
+project_id = "anmessa-local"
+
+[functions.app-api]
+verify_jwt = true

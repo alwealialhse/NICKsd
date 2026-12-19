@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { extname, relative, resolve } from 'node:path';
+
+const root = resolve('.');
+const runtimeFiles = [
+  'script.js', 'admin.js', 'social-data.js', 'media-storage.js'
+];
+const checkedExtensions = new Set(['.css', '.html', '.js', '.json', '.md', '.mjs', '.sql', '.toml', '.txt', '.yml', '.yaml']);
+const checkedFileNames = new Set(['.env.example', '.gitignore', '.nvmrc']);
+
+function projectTextFiles(directory = root) {
+  const ignoredDirectories = new Set(['.git', '.vercel', 'dist', 'node_modules']);
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = resolve(directory, entry.name);
+    if (entry.isDirectory()) return ignoredDirectories.has(entry.name) ? [] : projectTextFiles(path);
+    return checkedExtensions.has(extname(entry.name).toLowerCase()) || checkedFileNames.has(entry.name) ? [path] : [];
+  });
+}
+
+test('the working tree contains no removed backend SDK, config, or runtime references', () => {
+  const removedBackendNames = [String.fromCharCode(102, 105, 114, 101, 98, 97, 115, 101), 'fire' + 'store', 'f' + 'c' + 'm'];
+  const removedBackendPattern = new RegExp(removedBackendNames.join('|'), 'i');
+  // Historical migration notes may name the old provider without retaining any
+  // executable dependency or configuration. Keep this assertion focused on code,
+  // manifests, and deployment config rather than Markdown documentation.
+  const migrationMaintenanceFiles = new Set([
+    '.gitignore',
+    'package.json',
+    'scripts/migration/firebase-supabase-dry-run.mjs',
+    'scripts/test/firebase-supabase-dry-run.test.mjs',
+    'scripts/test/platform-runtime.test.mjs'
+  ]);
+  const matches = projectTextFiles()
+    .filter(path => extname(path).toLowerCase() !== '.md')
+    .filter(path => !migrationMaintenanceFiles.has(relative(root, path)))
+    .filter(path => removedBackendPattern.test(readFileSync(path, 'utf8')));
+  assert.deepEqual(matches.map(path => relative(root, path)), []);
+});
+
+test('Node version is pinned and Netlify SPA routing remains intact', () => {
+  const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+  const nodeVersion = readFileSync(resolve(root, '.nvmrc'), 'utf8').trim();
+  const netlify = readFileSync(resolve(root, 'netlify.toml'), 'utf8');
+  const vercel = JSON.parse(readFileSync(resolve(root, 'vercel.json'), 'utf8'));
+  assert.equal(nodeVersion, '24.12.0');
+  assert.equal(manifest.engines?.node, '>=24.12.0');
+  assert.match(netlify, /NODE_VERSION\s*=\s*"24\.12\.0"/);
+  assert.match(netlify, /from\s*=\s*"\/\*"/);
+  assert.match(netlify, /to\s*=\s*"\/index\.html"/);
+  for (const kind of ['profile', 'post', 'group']) {
+    assert.ok(vercel.rewrites.some(rule => rule.source.startsWith(`/${kind}/`) && rule.destination === '/index.html'));
+  }
+});
+
+test('every browser data module uses the Supabase client adapter', () => {
+  const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.dependencies), ['@supabase/supabase-js']);
+  assert.ok(manifest.devDependencies.vite);
+  assert.equal(existsSync(resolve(root, 'supabase-client.js')), true);
+  assert.match(readFileSync(resolve(root, 'supabase-client.js'), 'utf8'), /from\s+['"]@supabase\/supabase-js['"]/);
+  for (const file of runtimeFiles) {
+    const source = readFileSync(resolve(root, file), 'utf8');
+    assert.match(source, /from\s+['"]\.\/supabase-client\.js['"]/i, `${file} must use the shared Supabase adapter`);
+  }
+});
+
+test('every browser app API action has a matching local Supabase Edge Function handler', () => {
+  const files = [...runtimeFiles, 'supabase-client.js'];
+  const browserActions = new Set(files.flatMap(file => {
+    const source = readFileSync(resolve(root, file), 'utf8');
+    return [...source.matchAll(/callAppApi\(\s*['\"]([^'\"]+)['\"]/g)].map(match => match[1]);
+  }));
+  const edge = readFileSync(resolve(root, 'supabase/functions/app-api/index.ts'), 'utf8');
+  const edgeActions = new Set([...edge.matchAll(/action\s*===\s*['\"]([^'\"]+)['\"]/g)].map(match => match[1]));
+  assert.deepEqual([...browserActions].sort(), [...edgeActions].sort());
+});
+
+test('the admin panel is code-split and only loaded when requested', () => {
+  const app = readFileSync(resolve(root, 'script.js'), 'utf8');
+  assert.match(app, /import\(['"]\.\/admin\.js['"]\)/);
+  assert.doesNotMatch(app, /import\s*\{\s*adminPageMarkup\s*,\s*mountAdminPanel\s*\}\s*from\s*['"]\.\/admin\.js['"]/);
+});
+
+test('Supabase local configuration has no hard-coded remote project target', () => {
+  const client = readFileSync(resolve(root, 'supabase-client.js'), 'utf8');
+  const exampleEnv = readFileSync(resolve(root, '.env.example'), 'utf8');
+  const config = readFileSync(resolve(root, 'supabase/config.toml'), 'utf8');
+  assert.match(client, /VITE_SUPABASE_URL\s*\|\|\s*''/);
+  assert.match(client, /SUPABASE_URL\s*\|\|\s*'https:\/\/unconfigured\.invalid'/);
+  assert.doesNotMatch(`${client}\n${exampleEnv}\n${config}`, /dvzgzmejudpxqvlpmvpn/);
+  assert.match(exampleEnv, /^VITE_SUPABASE_URL=\s*$/m);
+  assert.match(exampleEnv, /^VITE_SUPABASE_PUBLISHABLE_KEY=\s*$/m);
+  assert.match(config, /project_id\s*=\s*"anmessa-local"/);
+  assert.doesNotMatch(config, /fxnrqewjyaxjdhusekjf/);
+});
+
+test('Supabase Auth supports email registration, password sign-in, recovery, and Google OAuth', () => {
+  const client = readFileSync(resolve(root, 'supabase-client.js'), 'utf8');
+  const authActions = readFileSync(resolve(root, 'supabase-auth.js'), 'utf8');
+  const app = readFileSync(resolve(root, 'script.js'), 'utf8');
+  const edge = readFileSync(resolve(root, 'supabase/functions/app-api/index.ts'), 'utf8');
+  assert.match(authActions, /client\.auth\.signUp\(/);
+  assert.match(authActions, /client\.auth\.signInWithPassword\(/);
+  assert.match(authActions, /client\.auth\.resetPasswordForEmail\(/);
+  assert.match(authActions, /client\.auth\.updateUser\(\{ password:/);
+  assert.match(authActions, /provider: 'google'/);
+  assert.match(client, /createSupabaseAuthActions\(/);
+  assert.match(app, /data-auth-form="sign-up"/);
+  assert.match(app, /data-auth-form="forgot-password"/);
+  assert.match(edge, /p_email_verified: Boolean\(user\.email_confirmed_at\)/);
+  assert.doesNotMatch(edge, /تسجيل الدخول متاح عبر حساب Google فقط/);
+});
+
+test('More replaces Top Contributors with the admin entry for authorized roles, and the action checks access again', () => {
+  const app = readFileSync(resolve(root, 'script.js'), 'utf8');
+  assert.match(app, /const showAdminEntry = canAccessAdminPanel\(\)/);
+  assert.match(app, /header\(showAdminEntry \? 'الإدارة' : 'التصنيفات'\)/);
+  assert.match(app, /showAdminEntry\s*\?\s*`<button type="button" class="classification-card admin-classification-card" data-action="open-admin"/);
+  assert.match(app, /data-title="أعلى المساهمين"/);
+  assert.match(app, /function canAccessAdminPanel\(\) \{\s*if \(!state\.authUser \|\| !state\.roleReady\) return false;/);
+  assert.match(app, /case 'open-admin':\s*if \(!canAccessAdminPanel\(\)\) return toast/);
+});
