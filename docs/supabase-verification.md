@@ -2,23 +2,24 @@
 
 ## Scope
 
-Cloud verification for this branch is restricted to the Vercel Preview and its Supabase Preview project. Production was not deployed or modified as part of this task.
+Cloud changes for this branch are limited to the Vercel Preview and Supabase Preview. Production was not deployed or modified.
 
 ## Current Preview configuration
 
-- Vercel project: `nic-ksd`; the active branch deployment is a Preview deployment from commit `e1c5398d48b15982dbdcd24f8c55e32b9bc26f5c`.
+- Vercel project: `nic-ksd`; Preview deployment `dpl_Dnbr9JqdYmTh39jhpUhCsKmfDRHr` is `READY` from commit `65bbc8c9ed7a69655bd0c1d4c90957a248ad3cb9`.
 - Supabase Preview project: `dvzgzmejudpxqvlpmvpn`.
-- Supabase Auth, Postgres, REST, and Storage services reported healthy.
-- `app-api` is active at version 5. Gateway JWT verification is disabled so browser `OPTIONS` preflight can reach the handler; every `POST` is still authenticated inside the function with `admin.auth.getUser(token)` before an action runs. Requests without a valid Supabase user receive `401`.
-- The database includes the application schema, verified-profile bootstrap, and owner-claim function. Administration records and settings are stored in Supabase Postgres.
-- Supabase Auth redirect settings include the active branch Preview URL.
+- Auth, Postgres, REST, and Storage report `ACTIVE_HEALTHY`.
+- `app-api` is active at version 6 with `verify_jwt=false`; every POST still validates the Supabase user inside the function. CORS now follows the Supabase SDK header list and allows the current Vercel Preview origin.
+- Vercel Preview variable `VERCEL_PREVIEW_FEEDBACK_ENABLED=0` is scoped to `arena/47f9562d-nicksd`; Production toolbar behavior is unchanged.
 
 ## Administration status
 
-The application contains a code-split administration panel. Moderation, user, content, system-setting, wallet, and audit-log operations are routed through `app-api`; server-side role checks remain mandatory. The owner-claim database function verifies the authenticated account before assigning the owner role.
+The owner claim remains server-authoritative: the Edge Function verifies the Supabase user, verified Google identity, designated owner email, profile, and project-owner setting before returning the owner role. No role was granted directly from the browser or by manual database mutation.
 
-A screenshot from the Preview reported `Failed to send a request to the Edge Function` during owner setup. This indicates a transport/request problem, not a confirmed role denial. This change makes the owner entry available to the verified designated account while setup is pending and keeps all authorization server-side. The API transport and complete panel data flow still require a live Preview check with the signed-in account; `ACTIVE` function status and healthy service checks do not prove that end-to-end flow.
+The user reported that the Preview still shows a Supabase bootstrap error after the latest deployment. A read-only database check found no profile row for the designated account and no `project_owner` setting, so owner setup has not completed. This does not by itself distinguish a browser transport/preflight failure from an Edge Function authorization or runtime failure.
+
+The client now reports a safe failure stage, error code, and HTTP status for bootstrap failures without exposing raw server details. The next signed-in Preview attempt should identify whether the failure is at `owner-claim`, `ensure-user-profile`, or `load-user-preferences`, and whether it is transport, authorization, or server-side.
 
 ## Local checks
 
-`npm test` passes 38 tests and `npm run build` succeeds. These verify local code and contracts only; they do not create accounts, change cloud records, or prove a successful live sign-in or Edge Function call. Do not treat a successful local build as a substitute for testing the Preview with an authorized account.
+`npm test` passes 39 tests and `npm run build` succeeds. These checks do not prove an authenticated browser request to the remote Edge Function. No live owner session is available in this workspace, so the final signed-in panel flow still needs confirmation in the Preview.

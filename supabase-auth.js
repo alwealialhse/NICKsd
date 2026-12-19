@@ -215,14 +215,55 @@ function isExplicitlyUnverifiedEmail(user) {
 
 export function authErrorMessages(error) {
   const code = String(error?.code || '');
-  if (Object.hasOwn(AUTH_ERROR_MESSAGES, code)) return { ...AUTH_ERROR_MESSAGES[code] };
+  const status = Number(error?.status) || 0;
+  const stage = String(error?.bootstrapStage || '');
+  const safeCode = /^[a-z0-9][a-z0-9_/-]{0,63}$/i.test(code) ? code : '';
+  const safeStage = /^[a-z0-9][a-z0-9-]{0,63}$/i.test(stage) ? stage : '';
+  const diagnostic = [safeCode, status >= 100 && status <= 599 ? `HTTP ${status}` : '', safeStage ? `stage ${safeStage}` : '']
+    .filter(Boolean).join(' · ');
+  const exposeDiagnostic = Boolean(safeStage || status >= 100 && status <= 599 || code.startsWith('supabase/'));
+  const withDiagnostic = (copy) => diagnostic && exposeDiagnostic
+    ? { ar: `${copy.ar} (تفاصيل: ${diagnostic})`, en: `${copy.en} (Details: ${diagnostic})` }
+    : { ...copy };
+
+  if (code === 'supabase/configuration-missing') {
+    return withDiagnostic({
+      ar: 'إعدادات Supabase العامة غير موجودة في هذه المعاينة.',
+      en: 'Public Supabase configuration is missing from this Preview deployment.'
+    });
+  }
+  if (code === 'supabase/function-unreachable' || error?.name === 'FunctionsFetchError' || error?.name === 'FunctionsRelayError') {
+    return withDiagnostic({
+      ar: 'تعذر الوصول إلى واجهة Supabase app-api. تحقق من اتصال المتصفح وإعدادات CORS ثم أعد المحاولة.',
+      en: 'The Supabase app-api could not be reached. Check browser connectivity and CORS settings, then retry.'
+    });
+  }
+  if (Object.hasOwn(AUTH_ERROR_MESSAGES, code)) return withDiagnostic(AUTH_ERROR_MESSAGES[code]);
+  if (code === 'unauthenticated' || status === 401) {
+    return withDiagnostic({
+      ar: 'رفضت Supabase جلسة الدخول. سجّل الخروج ثم ادخل مجددًا.',
+      en: 'Supabase rejected the current session. Sign out and sign in again.'
+    });
+  }
+  if (code === 'permission-denied' || status === 403) {
+    return withDiagnostic({
+      ar: 'رفضت Supabase هذا الإجراء لعدم تطابق صلاحية الحساب.',
+      en: 'Supabase denied the action because the account does not have the required permission.'
+    });
+  }
+  if (code === 'internal' || status >= 500) {
+    return withDiagnostic({
+      ar: 'وصل الطلب إلى Supabase لكن تعذرت معالجته على الخادم. أعد المحاولة لاحقًا.',
+      en: 'Supabase received the request but could not process it on the server. Try again shortly.'
+    });
+  }
   if (error?.name === 'AuthRetryableFetchError' || /fetch|network/i.test(String(error?.message || ''))) {
-    return {
+    return withDiagnostic({
       ar: 'تعذر الاتصال بخدمة Supabase؛ تحقق من الإنترنت وحاول مجددًا.',
       en: 'Could not connect to Supabase. Check your internet connection and try again.'
-    };
+    });
   }
-  return { ...DEFAULT_AUTH_ERROR };
+  return withDiagnostic(DEFAULT_AUTH_ERROR);
 }
 
 export function createSupabaseAuthActions({

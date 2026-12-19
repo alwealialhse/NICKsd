@@ -957,9 +957,9 @@ async function requestOwnerAdminAccess() {
     toast('تم تفعيل صلاحية لوحة الإدارة عبر Supabase.');
   } catch (error) {
     if (state.authSessionId !== sessionId) return;
-    state.ownerClaimNotice = error?.message || authErrorMessage(error);
+    state.ownerClaimNotice = authErrorMessage(error);
     state.ownerClaimLoading = false;
-    toast(callableArabicMessage(error, 'تعذر تفعيل صلاحية لوحة الإدارة. تحقق من اتصال Supabase ثم أعد المحاولة.'));
+    toast(authErrorMessage(error));
     render(false);
   }
 }
@@ -3560,6 +3560,16 @@ function openGroupMembers() {
   render(true);
 }
 const roleBootstrapByUid = new Map();
+async function bootstrapStep(stage, operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      try { error.bootstrapStage = stage; } catch { /* Keep the original failure if it is immutable. */ }
+    }
+    throw error;
+  }
+}
 function authSessionKey(user) {
   return String(user?.authUid || user?.id || user?.uid || '').trim();
 }
@@ -3635,19 +3645,19 @@ function bootstrapSupabaseUser(user) {
   const task = (async () => {
     if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
       try {
-        await callAppApi('claimProjectOwner');
+        await bootstrapStep('owner-claim', () => callAppApi('claimProjectOwner'));
         state.ownerClaimNotice = '';
       } catch (error) {
-        state.ownerClaimNotice = error?.message || authErrorMessage(error);
+        state.ownerClaimNotice = authErrorMessage(error);
         console.warn('Supabase owner bootstrap was not completed:', error?.code || error?.message);
       }
     }
-    const profile = await callAppApi('ensureUserProfile');
+    const profile = await bootstrapStep('ensure-user-profile', () => callAppApi('ensureUserProfile'));
     applySupabaseProfile(profile, user);
     const profileUid = String(profile?.uid || user.uid || '').trim();
     if (!profileUid) throw new Error('تعذر تحديد معرّف الملف الشخصي بعد تسجيل الدخول.');
     if (state.authSessionId !== sessionId) return 'guest';
-    await syncSupabaseUserData(profileUid, sessionId);
+    await bootstrapStep('load-user-preferences', () => syncSupabaseUserData(profileUid, sessionId));
     if (state.authSessionId !== sessionId) return 'guest';
     state.appSettings.privateProfile = profile.visibility === 'private';
     if (typeof profile.bio === 'string') state.profileBio = profile.bio;
@@ -3662,7 +3672,7 @@ function bootstrapSupabaseUser(user) {
     }
     if (state.authSessionId !== sessionId) return 'guest';
     persistUserData();
-    const freshRole = await getCurrentUserRole(auth.currentUser, true).catch(() => profile.role || 'member');
+    const freshRole = await bootstrapStep('load-user-role', () => getCurrentUserRole(auth.currentUser, true)).catch(() => profile.role || 'member');
     return ['guest', 'member', 'moderator', 'admin', 'owner'].includes(freshRole) ? freshRole : 'member';
   })();
   roleBootstrapByUid.set(sessionId, task);

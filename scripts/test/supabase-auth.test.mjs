@@ -157,6 +157,28 @@ test('invalid inputs and Supabase errors are returned as coded failures', async 
   assert.match(authErrorMessages({ code: 'otp_expired' }).en, /expired/i);
 });
 
+test('Supabase bootstrap errors expose safe stage, code, and HTTP diagnostics instead of a generic retry message', () => {
+  const unreachable = authErrorMessages({
+    code: 'supabase/function-unreachable',
+    status: 0,
+    bootstrapStage: 'ensure-user-profile',
+    message: 'private transport detail must not be shown'
+  });
+  assert.match(unreachable.ar, /تعذر الوصول/);
+  assert.match(unreachable.en, /supabase\/function-unreachable/);
+  assert.match(unreachable.en, /ensure-user-profile/);
+  assert.doesNotMatch(unreachable.en, /private transport detail/);
+
+  const rejectedSession = authErrorMessages({ code: 'unauthenticated', status: 401, bootstrapStage: 'ensure-user-profile' });
+  assert.match(rejectedSession.ar, /سجّل الدخول ثم حاول مرة أخرى/);
+  assert.match(rejectedSession.en, /HTTP 401/);
+  assert.match(rejectedSession.en, /ensure-user-profile/);
+
+  const serverFailure = authErrorMessages({ code: 'internal', status: 500, bootstrapStage: 'load-user-preferences' });
+  assert.match(serverFailure.ar, /وصل الطلب إلى Supabase/);
+  assert.match(serverFailure.en, /HTTP 500/);
+});
+
 test('missing runtime configuration blocks authentication before a request is made', async () => {
   const harness = createHarness({ configurationError: Object.assign(new Error('missing'), { code: 'supabase/configuration-missing' }) });
   await assert.rejects(harness.actions.signUpWithEmail({ email: 'person@example.com', password: 'strong-pass-123' }), error => {
