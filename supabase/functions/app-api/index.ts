@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { corsHeaders as supabaseSdkCorsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || '';
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -50,19 +51,25 @@ function fail(code: string, message: string, status = 400): never {
   throw new ApiError(code, message, status);
 }
 
+const edgeFunctionAllowedHeaders = [
+  ...String(supabaseSdkCorsHeaders['Access-Control-Allow-Headers'] || '').split(',').map(header => header.trim()).filter(Boolean),
+  'x-region'
+].filter((header, index, headers) => headers.findIndex(candidate => candidate.toLowerCase() === header.toLowerCase()) === index).join(', ');
+
 function corsHeaders(request: Request) {
   const origin = request.headers.get('origin') || '';
   let allowedOrigin = '';
   try {
     const parsed = new URL(origin);
     const local = ['localhost', '127.0.0.1'].includes(parsed.hostname);
-    const vercel = parsed.protocol === 'https:' && (parsed.hostname === 'nic-ksd.vercel.app' || parsed.hostname.endsWith('.vercel.app'));
+    const vercel = parsed.protocol === 'https:' && parsed.hostname.endsWith('.vercel.app');
     const arenaPreview = parsed.protocol === 'https:' && /^\d+-[a-z0-9-]+\.e2b\.app$/i.test(parsed.hostname);
     if (local || vercel || arenaPreview) allowedOrigin = origin;
   } catch { /* non-browser requests do not need an origin */ }
   return {
+    ...supabaseSdkCorsHeaders,
     'Access-Control-Allow-Origin': allowedOrigin || 'https://nic-ksd.vercel.app',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': edgeFunctionAllowedHeaders,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',

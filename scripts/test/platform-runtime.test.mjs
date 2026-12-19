@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { extname, relative, resolve } from 'node:path';
+import { corsHeaders as supabaseSdkCorsHeaders } from '@supabase/supabase-js/cors';
 
 const root = resolve('.');
 const runtimeFiles = [
@@ -125,9 +126,17 @@ test('Edge Function transport failures are localized without hiding server autho
   assert.match(client, /String\(details\.message \|\| error\.message/);
 });
 
-test('app-api handles preflight separately and authenticates every request against Supabase Auth', () => {
+test('app-api answers preflight with the complete Supabase SDK header set, then authenticates each POST', () => {
   const api = readFileSync(resolve(root, 'supabase/functions/app-api/index.ts'), 'utf8');
   const config = readFileSync(resolve(root, 'supabase/config.toml'), 'utf8');
+  const sdkHeaders = new Set(supabaseSdkCorsHeaders['Access-Control-Allow-Headers'].split(',').map(header => header.trim().toLowerCase()));
+  assert.match(api, /import \{ corsHeaders as supabaseSdkCorsHeaders \} from 'npm:@supabase\/supabase-js@2\/cors'/);
+  assert.match(api, /supabaseSdkCorsHeaders\['Access-Control-Allow-Headers'\]/);
+  assert.match(api, /'x-region'/);
+  assert.match(api, /parsed\.hostname\.endsWith\('\.vercel\.app'\)/);
+  for (const header of ['authorization', 'x-client-info', 'apikey', 'content-type', 'x-retry-count', 'traceparent', 'tracestate', 'baggage']) {
+    assert.ok(sdkHeaders.has(header), `Supabase SDK CORS must allow ${header}`);
+  }
   assert.match(api, /if \(request\.method === 'OPTIONS'\) return new Response\('ok', \{ headers \}\)/);
   assert.match(api, /const user = await getUser\(request\);\s*if \(!user\) fail\('unauthenticated', 'تسجيل الدخول مطلوب\.', 401\);/);
   assert.match(api, /admin\.auth\.getUser\(token\)/);
