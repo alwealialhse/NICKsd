@@ -215,6 +215,7 @@ const state = {
   followListError: '',
   followListRequest: 0,
   ownerClaimNotice: '',
+  ownerClaimLoading: false,
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
@@ -919,6 +920,49 @@ function canAccessAdminPanel() {
     && state.authUser.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL
     && state.authUser.emailVerified === true;
 }
+function canRequestOwnerAdminAccess() {
+  return Boolean(state.authUser
+    && state.authUser.disabled !== true
+    && state.authUser.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL
+    && state.authUser.emailVerified === true);
+}
+function openAdminPanelPage() {
+  if (state.page !== 'admin') state.returnPage = state.page;
+  state.page = 'admin';
+  state.modal = null;
+  render(true);
+}
+async function requestOwnerAdminAccess() {
+  if (!canRequestOwnerAdminAccess() || state.ownerClaimLoading) return;
+  const sessionId = state.authSessionId;
+  state.ownerClaimLoading = true;
+  state.ownerClaimNotice = '';
+  render(false);
+  try {
+    const claim = await callAppApi('claimProjectOwner');
+    if (state.authSessionId !== sessionId || !canRequestOwnerAdminAccess()) return;
+    if (claim?.role !== 'owner' || !claim?.uid) throw new Error('تعذر تأكيد صلاحية المالك في Supabase.');
+    const authUserId = state.authUser.authUid || state.authUser.id;
+    roleBootstrapByUid.set(sessionId, Promise.resolve('owner'));
+    state.authUser = setCurrentUserProfile({
+      uid: String(claim.uid), authUserId, email: state.authUser.email,
+      displayName: state.authUser.displayName || '', photoURL: state.authUser.photoURL || '',
+      role: 'owner', disabled: false
+    });
+    state.userRole = 'owner';
+    state.roleReady = true;
+    state.ownerClaimNotice = '';
+    state.ownerClaimLoading = false;
+    openAdminPanelPage();
+    toast('تم تفعيل صلاحية لوحة الإدارة عبر Supabase.');
+  } catch (error) {
+    if (state.authSessionId !== sessionId) return;
+    state.ownerClaimNotice = error?.message || authErrorMessage(error);
+    state.ownerClaimLoading = false;
+    toast(callableArabicMessage(error, 'تعذر تفعيل صلاحية لوحة الإدارة. تحقق من اتصال Supabase ثم أعد المحاولة.'));
+    render(false);
+  }
+}
 function canViewAdminAccessDirectory() {
   return canAccessAdminPanel() && ['admin', 'owner'].includes(state.userRole);
 }
@@ -1357,13 +1401,11 @@ function morePage() {
   const accountAvatar = currentAccountAvatar();
   const accountCount = knownAccountsForDisplay().length;
   const canAddAccount = accountCount < MAX_KNOWN_ACCOUNTS;
-  const showAdminEntry = canAccessAdminPanel();
-  const isDesignatedOwner = state.authUser?.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL;
-  const ownerSetupNeeded = state.roleReady
-    ? state.userRole !== 'owner'
-    : Boolean(state.authError || state.ownerClaimNotice);
-  const ownerSetupCard = isDesignatedOwner && ownerSetupNeeded
-    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimNotice || state.authError || 'تعذر التحقق من صلاحية المالك بعد. تأكد من تسجيل الدخول بحساب Google الموثق ثم أعد المحاولة.')}</p><button data-action="retry-owner-claim">إعادة المحاولة عبر Supabase</button></div>`
+  const showAdminEntry = canAccessAdminPanel() || canRequestOwnerAdminAccess();
+  const isDesignatedOwner = canRequestOwnerAdminAccess();
+  const ownerSetupNeeded = isDesignatedOwner && (!state.roleReady || state.userRole !== 'owner');
+  const ownerSetupCard = ownerSetupNeeded
+    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimLoading ? 'جار التحقق من صلاحية المالك عبر Supabase…' : state.ownerClaimNotice || state.authError || 'يمكنك فتح لوحة الإدارة بعد التحقق من صلاحية حساب المالك في Supabase.')}</p><button data-action="retry-owner-claim" ${state.ownerClaimLoading ? 'disabled' : ''}>${state.ownerClaimLoading ? 'جار التحقق…' : 'إعادة المحاولة عبر Supabase'}</button></div>`
     : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
@@ -1374,7 +1416,7 @@ function morePage() {
     <div class="manufacture-grid">${catHTML}</div>
     ${header(showAdminEntry ? 'الإدارة' : 'التصنيفات')}
     ${showAdminEntry
-      ? `<button type="button" class="classification-card admin-classification-card" data-action="open-admin" aria-label="فتح لوحة الإدارة والتحكم"><span class="classification-admin-icon">${icon('shieldCheck')}</span><span class="classification-copy"><strong>الإدارة والتحكم</strong><small>إدارة التطبيق والصفحات والمستخدمين</small></span>${icon('chevron')}</button>`
+      ? `<button type="button" class="classification-card admin-classification-card" data-action="open-admin" aria-label="فتح لوحة الإدارة والتحكم" ${state.ownerClaimLoading ? 'disabled' : ''}><span class="classification-admin-icon">${icon('shieldCheck')}</span><span class="classification-copy"><strong>الإدارة والتحكم</strong><small>${isDesignatedOwner && !canAccessAdminPanel() ? 'التحقق من صلاحية المالك عبر Supabase' : 'إدارة التطبيق والصفحات والمستخدمين'}</small></span>${icon('chevron')}</button>`
       : `<button type="button" class="classification-card" data-action="more-item" data-title="أعلى المساهمين"><span class="trophy-icon">♟</span><span class="classification-copy"><strong>أعلى المساهمين</strong><small>اكتشف أبرز المساهمين في المجتمع.</small></span>${icon('chevron')}</button>`}
     ${header('مكتبتي')}${listItems('مكتبتي')}
     <hr class="section-divider">
@@ -3669,28 +3711,13 @@ function handleAction(action, button) {
       render(false);
       break;
     case 'open-admin':
-      if (!canAccessAdminPanel()) return toast('لوحة الإدارة متاحة فقط للحسابات المصرّح لها.');
-      if (state.page !== 'admin') state.returnPage = state.page;
-      state.page = 'admin';
-      state.modal = null;
-      render(true);
+      if (canAccessAdminPanel()) openAdminPanelPage();
+      else if (canRequestOwnerAdminAccess()) void requestOwnerAdminAccess();
+      else return toast('لوحة الإدارة متاحة فقط للحسابات المصرّح لها.');
       break;
     case 'retry-owner-claim':
-      if (state.authUser?.email?.trim().toLowerCase() !== OWNER_ACCOUNT_EMAIL) return toast('هذا الإجراء مخصص لحساب المالك.');
-      void (async () => {
-        try {
-          await callAppApi('claimProjectOwner');
-          state.userRole = await getCurrentUserRole(auth.currentUser, true);
-          state.roleReady = true;
-          state.ownerClaimNotice = '';
-          render(true);
-          toast(state.userRole === 'owner' ? 'تم تثبيت رتبة المالك عبر Supabase.' : 'تعذر تحديث رتبة المالك؛ تحقق من إعدادات المشروع.');
-        } catch (error) {
-          state.ownerClaimNotice = error?.message || authErrorMessage(error);
-          render(false);
-          toast(authErrorMessage(error));
-        }
-      })();
+      if (!canRequestOwnerAdminAccess()) return toast('هذا الإجراء مخصص لحساب المالك الموثّق.');
+      void requestOwnerAdminAccess();
       break;
     case 'home-filter': state.homeAnimeFilter = filter; render(false); break;
     case 'community-tab': state.communityTab = tab; state.showReactionFor = null; render(true); break;
@@ -5090,6 +5117,7 @@ onAuthStateChanged(auth, (user, event) => {
     state.roleReady = false;
     state.authBusy = false;
     state.ownerClaimNotice = '';
+    state.ownerClaimLoading = false;
     state.lastIncomingLinkKey = '';
     if (nextUser) restoreUserData(nextUser.uid);
   }

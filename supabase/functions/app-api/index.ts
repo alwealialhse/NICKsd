@@ -1753,6 +1753,7 @@ Deno.serve(async (request: Request) => {
     const action = String(body.action || '');
     const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
     const user = await getUser(request);
+    if (!user) fail('unauthenticated', 'تسجيل الدخول مطلوب.', 401);
     const result = await handle(action, payload, user);
     return jsonResponse({ data: result }, 200, headers);
   } catch (rawError: any) {

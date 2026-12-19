@@ -2,4 +2,5 @@
 project_id = "anmessa-local"
 
 [functions.app-api]
-verify_jwt = true
+# Validate bearer tokens with Auth inside the function; OPTIONS preflight stays unauthenticated.
+verify_jwt = false

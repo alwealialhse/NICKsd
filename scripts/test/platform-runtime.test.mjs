@@ -19,22 +19,14 @@ function projectTextFiles(directory = root) {
   });
 }
 
-test('the working tree contains no removed backend SDK, config, or runtime references', () => {
-  const removedBackendNames = [String.fromCharCode(102, 105, 114, 101, 98, 97, 115, 101), 'fire' + 'store', 'f' + 'c' + 'm'];
+test('the project tree contains no references to removed backend platforms', () => {
+  const removedBackendNames = [
+    String.fromCharCode(102, 105, 114, 101, 98, 97, 115, 101),
+    String.fromCharCode(102, 105, 114, 101, 115, 116, 111, 114, 101),
+    String.fromCharCode(102, 99, 109)
+  ];
   const removedBackendPattern = new RegExp(removedBackendNames.join('|'), 'i');
-  // Historical migration notes may name the old provider without retaining any
-  // executable dependency or configuration. Keep this assertion focused on code,
-  // manifests, and deployment config rather than Markdown documentation.
-  const migrationMaintenanceFiles = new Set([
-    '.gitignore',
-    'package.json',
-    'scripts/migration/firebase-supabase-dry-run.mjs',
-    'scripts/test/firebase-supabase-dry-run.test.mjs',
-    'scripts/test/platform-runtime.test.mjs'
-  ]);
   const matches = projectTextFiles()
-    .filter(path => extname(path).toLowerCase() !== '.md')
-    .filter(path => !migrationMaintenanceFiles.has(relative(root, path)))
     .filter(path => removedBackendPattern.test(readFileSync(path, 'utf8')));
   assert.deepEqual(matches.map(path => relative(root, path)), []);
 });
@@ -113,12 +105,31 @@ test('Supabase Auth supports email registration, password sign-in, recovery, and
   assert.doesNotMatch(edge, /تسجيل الدخول متاح عبر حساب Google فقط/);
 });
 
-test('More replaces Top Contributors with the admin entry for authorized roles, and the action checks access again', () => {
+test('More shows administration to authorized roles and offers the verified owner a server-checked setup path', () => {
   const app = readFileSync(resolve(root, 'script.js'), 'utf8');
-  assert.match(app, /const showAdminEntry = canAccessAdminPanel\(\)/);
+  assert.match(app, /const showAdminEntry = canAccessAdminPanel\(\) \|\| canRequestOwnerAdminAccess\(\)/);
   assert.match(app, /header\(showAdminEntry \? 'الإدارة' : 'التصنيفات'\)/);
   assert.match(app, /showAdminEntry\s*\?\s*`<button type="button" class="classification-card admin-classification-card" data-action="open-admin"/);
   assert.match(app, /data-title="أعلى المساهمين"/);
   assert.match(app, /function canAccessAdminPanel\(\) \{\s*if \(!state\.authUser \|\| !state\.roleReady\) return false;/);
-  assert.match(app, /case 'open-admin':\s*if \(!canAccessAdminPanel\(\)\) return toast/);
+  assert.match(app, /function canRequestOwnerAdminAccess\(\) \{\s*return Boolean\(state\.authUser[\s\S]*?state\.authUser\.emailVerified === true\)/);
+  assert.match(app, /case 'open-admin':\s*if \(canAccessAdminPanel\(\)\) openAdminPanelPage\(\);\s*else if \(canRequestOwnerAdminAccess\(\)\) void requestOwnerAdminAccess\(\)/);
+  assert.match(app, /const claim = await callAppApi\('claimProjectOwner'\)/);
+});
+
+test('Edge Function transport failures are localized without hiding server authorization errors', () => {
+  const client = readFileSync(resolve(root, 'supabase-client.js'), 'utf8');
+  assert.match(client, /error\.name === 'FunctionsFetchError'/);
+  assert.match(client, /supabase\/function-unreachable/);
+  assert.match(client, /تعذر الاتصال بخدمة Supabase/);
+  assert.match(client, /String\(details\.message \|\| error\.message/);
+});
+
+test('app-api handles preflight separately and authenticates every request against Supabase Auth', () => {
+  const api = readFileSync(resolve(root, 'supabase/functions/app-api/index.ts'), 'utf8');
+  const config = readFileSync(resolve(root, 'supabase/config.toml'), 'utf8');
+  assert.match(api, /if \(request\.method === 'OPTIONS'\) return new Response\('ok', \{ headers \}\)/);
+  assert.match(api, /const user = await getUser\(request\);\s*if \(!user\) fail\('unauthenticated', 'تسجيل الدخول مطلوب\.', 401\);/);
+  assert.match(api, /admin\.auth\.getUser\(token\)/);
+  assert.match(config, /\[functions\.app-api\][\s\S]*?verify_jwt = false/);
 });

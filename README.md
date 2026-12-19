@@ -1,80 +1,38 @@
-# Anmessa — تطبيق Supabase
+# Anmessa — Supabase application
 
-تعتمد طبقة الخدمات في الشيفرة الحالية على Supabase Auth وPostgres/RLS وStorage وEdge Functions وRealtime. لا تُضمَّن مفاتيح خادمية في المتصفح. البناء والاختبارات المحلية لا يثبتان وحدهما جاهزية الخدمات الحية. لا ينفّذ المستودع نشرًا تلقائيًا.
+Anmessa is a Vite single-page application. Authentication, application records, storage, realtime features, and administration use Supabase. Browser code uses only the public Supabase configuration; privileged operations are handled by the `app-api` Edge Function.
 
-> **تنبيه تشغيل:** تدفقات Supabase Auth المحلية تشمل التسجيل والتحقق بالبريد، الدخول، Google OAuth، واستعادة كلمة المرور. الفحص الحي للقراءة فقط يؤكد تفعيل البريد مع اشتراط التأكيد وGoogle OAuth؛ لكن لا يوجد SMTP مخصص ولا Edge Function باسم `app-api` منشورة، ولم يُجر اختبار بحساب حقيقي أو نقل بيانات Firebase. لا تنشر هذه الشجرة كتبديل لتسجيل الدخول قبل معالجة هذه المتطلبات ومراجعة [تقرير التدقيق](docs/migration-audit-2026-12-16.md) و[حالة جرد Firebase وDry Run](docs/firebase-supabase-dry-run-status.md).
+## Development
 
-## الحالة السحابية الحالية
-
-- `NICKsd Migration Preview` موثق كسياق تاريخي فقط؛ لم يُستخدم في هذه المتابعة. جميع عمليات التحقق والإعداد السحابي الحالية استهدفت Anmessa الأساسي.
-- منشور Realtime على الأساسي يضم `chat_conversations` و`chat_members` و`chat_messages` و`notifications`. تشخيص SQL read-only أكد `wal_level=logical` وإعداد publication المطلوب، لكن لا تظهر logical replication slots، وصحة Realtime ما زالت تعيد `db_connected=false` و`replication_connected=false`. قاعدة البيانات نفسها تقبل استعلامات عبر اتصال Supabase؛ الخلل الظاهر خاص باتصال خدمة Realtime، ولم نغيّر إعدادات replication يدويًا.
-- مشروع Anmessa الأساسي (`fxnrqewjyaxjdhusekjf`) يحتوي 21 جدولًا عامًا مع RLS على 21/21 و14 سياسة. سجل migrations يتضمن المخطط وربط البريد الموثّق وRealtime للمحادثات وRPC الانضمام العام. bucket خاص وفارغ. لا توجد Edge Functions منشورة على الأساسي؛ `app-api` المحلية لا تعمل حيًا حتى تدوير سر الخدمة ونشرها.
-- مشروع Vercel `nic-ksd` مضبوط على Vite وNode `26.x`. تحققت أن `VITE_SUPABASE_URL` و`VITE_SUPABASE_PUBLISHABLE_KEY` يستهدفان Production وPreview وDevelopment على مستوى المشروع بلا تقييد فرع؛ لم يُنشأ أي نشر Production. الـPreview المعروف يتبع فرعًا أقدم، والفرع الحالي لا يملك Preview.
-- لم يُنشأ حساب Auth حقيقي، ولم تُرفع ملفات أو تُرسل رسائل بحسابين. اختبار RLS الحي السابق استخدم بيانات اصطناعية داخل معاملة `rollback`، ولا توجد بيانات اختبار دائمة.
-
-## بيئة التطوير والاستضافة
-
-استخدم Node `24.12.0` أو إصدارًا متوافقًا: `.nvmrc` يثبت `24.12.0`، و`package.json` يطلب `>=24.12.0`. شغّل `nvm use` قبل التثبيت والبناء.
-
-احتُفظ بـ`netlify.toml` لأنه يحدد إصدار Node، أمر البناء ومجلد `dist`، وقاعدة fallback لتطبيق SPA. لا تحذفه ما دامت Netlify ضمن خيارات الاستضافة. إعداد Vercel يعيد مسارات `/profile/:id` و`/post/:id` و`/group/:id` إلى التطبيق.
+Use Node `24.12.0` (pinned in `.nvmrc`) and provide a local `.env.local` based on `.env.example`:
 
 ```sh
 nvm use
 npm install
-# .env.local محلي ومُتجاهل في Git؛ جرى تجهيزه لمشروع Anmessa الأساسي.
 npm run dev
 ```
 
-`VITE_SUPABASE_URL` و`VITE_SUPABASE_PUBLISHABLE_KEY` إعدادان عامان يصلان للمتصفح؛ يوجد ملف `.env.local` محلي ومُتجاهل في Git، والمتغيران على Vercel يستهدفان Production وPreview وDevelopment على مستوى المشروع. مفتاح publishable ليس سرًا؛ لا تضع `SUPABASE_SERVICE_ROLE_KEY` أو أسرار OAuth في `VITE_` أو الشيفرة أو Git أو المحادثة؛ تُحفظ الأسرار الخادمية في Edge Function Secrets فقط. إعدادات Vercel ليست مقيدة بفرع لأن الفرع الحالي غير مربوط في Vercel. لهذا العمل استخدم مشروع Anmessa الأساسي فقط، ولا توجّه التطبيق إلى مشروع `NICKsd Migration Preview`.
+Available checks:
 
-## المصادقة ومفاتيح المشروع
+```sh
+npm test
+npm run build
+```
 
-يتضمن العميل مسارات التسجيل بالبريد، تأكيد البريد، الدخول، الاستعادة، تغيير كلمة المرور، وGoogle OAuth عبر Supabase PKCE. تعرض شاشات المصادقة رسائل نجاح وفشل بالعربية والإنجليزية، وتدعم المظهر الداكن والفاتح. في آخر فحص قراءة فقط لإعدادات مشروع Anmessa الأساسي كان البريد مفعّلًا مع تعطيل auto-confirm، وكان Google OAuth مفعّلًا؛ لم تُعدّل هذه الإعدادات. `site_url` هو `https://nic-ksd.vercel.app` والـredirect allow-list يتضمن Production وlocalhost، لا نطاق Preview الحالي. إعداد SMTP مخصص غير موجود، لذلك لا أعتبر تسليم رسائل التأكيد والاستعادة حيًا مثبتًا. وظيفة `app-api` غير منشورة؛ قد تنجح جلسة Supabase Auth نفسها، لكن بدء الملف الشخصي واستخدام التطبيق يحتاجان الوظيفة. تفاصيل التنفيذ وحدود الاختبار في [دليل المصادقة](docs/auth-implementation.md).
+The Edge Function source is in `supabase/functions/app-api/index.ts`. Local Supabase schema changes are tracked in `supabase/migrations/`; do not apply migrations to a remote database without reviewing its migration history first.
 
-أعادت استجابات تكامل سابقة مواد اعتماد حساسة. تعامل مع أسرار Google ومفتاح `service_role` المتأثرين على أنهما مكشوفان، ودوّرهما من لوحات التحكم المناسبة قبل أي اختبار دخول أو استخدام. لا تُسجّل القيم أو ترسلها في المحادثة. لا يوجد خادم SMTP مخصص ظاهر في إعداد Auth؛ إعداد البريد والإرسال الفعلي يحتاج تحققًا مستقلًا.
+## Administration
 
-## قاعدة البيانات والوسائط
+The administration interface is code-split into `admin.js` and reads/writes application data through Supabase. Records are stored in Postgres tables such as `profiles`, `catalog_items`, `system_settings`, and `admin_logs`. Management requests are authorized on the server against the current profile role; the browser cannot grant itself a role.
 
-مصدر المخطط في `supabase/migrations/`:
+Moderators, administrators, and the verified project owner can open the panel. The verified owner also sees an entry while the initial role check is pending; selecting it asks `app-api` to verify the signed-in identity and claim the owner role in Supabase before opening the panel. Database roles remain the source of authorization.
 
-- `20261218231845_configure_media_bucket.sql`: bucket الوسائط الخاص `anmessa-files` (50 MiB وأنواع ملفات محددة).
-- `20261218231900_create_application_schema.sql`: جداول الحسابات والمحتوى والمجموعات والمحافظ والمحادثات والإشعارات.
-- `20261219030344_bootstrap_verified_email_linking.sql`: ربط الملف بعد تحقق البريد؛ سجل الأساسي يستخدم النسخة `20261219131428`، لذا لا تطابق الأرقام محليًا تلقائيًا.
-- `20261219122336_remove_unused_staging_artifacts.sql`: إزالة جداول وأعمدة تمهيدية غير مستخدمة؛ الكائنات والأعمدة غائبة عن الأساسي، لكن هذه migration لا تظهر في سجل ترحيلاته.
-- `20261219131440_configure_chat_realtime.sql`: إضافة جداول المحادثة إلى publication إن لم تكن مضافة.
-- `20261219131655_join_public_group.sql`: RPC آمنة وقابلة لإعادة المحاولة لعضوية المجموعات العامة.
+## Supabase configuration and secrets
 
-المخطط مطبق مسبقًا على الأساسي. لهذه المهمة لا تستخدم مشروع Migration Preview. سجل الأساسي لا يطابق كل أسماء/أرقام الملفات المحلية؛ لا تستخدم `supabase db push` قبل مطابقة السجلات. Edge Function `app-api` غير منشورة على الأساسي، وتنتظر تدوير سر الخدمة قبل النشر.
+Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and optionally `VITE_WEB_PUSH_PUBLIC_KEY` for the intended environment. These browser settings are public. Never put a service-role key, OAuth client secret, or other server credential in a `VITE_` variable, browser code, Git, or chat. Store server credentials only in Supabase Edge Function secrets.
 
-يرسل `media-storage.js` طلبات الوسائط إلى Edge Function ثم إلى bucket خاص بروابط موقعة؛ لا يظهر رفع/تنزيل حي ناجح بعد. RLS مفعّل على جداول الاختبار كلها، والقراءة والكتابة الحساسة تمر عبر الدوال الموثقة، لا عبر مفتاح خادمي في المتصفح.
+The repository does not publish Production automatically. For this task, changes and verification are limited to the active branch preview and its Supabase preview project.
 
-## تدفقات التطبيق التي تحتاج إكمالًا
+## Verification status
 
-- الملف الشخصي والمحتوى العام والمحافظ والمجموعات المدفوعة تستخدم عمليات Supabase/Edge Function في الشيفرة.
-- تفضيلات المستخدم تُزامن عبر `user_preferences` مع احتفاظ المتصفح بنسخة محلية.
-- مصدر الواجهة و`app-api` المحليان موصولان الآن بقوائم المحادثات، البحث عن أعضاء عامين، إنشاء وفتح المحادثات، العضوية المحفوظة، قراءة وإرسال وحذف الرسائل، أعضاء المجموعة والمرفقات، مع اشتراك Realtime للمحادثات. هذه الوظائف لا تعمل على الأساسي بعد لأن `app-api` غير منشورة، ولم تُختبر بحسابات حقيقية. ومؤشرات Realtime لا تثبت الاتصال التشغيلي.
-- إعدادات المجموعة وإدارتها (مثل `staff_only` والخصوصية والأدوار والطرد/النقل/الحذف) ما زالت تغييرات واجهة/تفضيلات مستخدم ولا تحفظها عمليات `app-api` الحالية في سجلات المجموعة؛ وتفضيلات الحظر الشخصية لا تمنع الإرسال على الخادم. يظل الخادم هو مصدر الصلاحية: `staff_only` المفروض فعليًا هو العمود في قاعدة البيانات.
-- Web Push يحتاج أسرار VAPID وإعدادات الإرسال واختبارًا فعليًا. Realtime غير مثبت الاتصال بقاعدة البيانات.
-
-## نتائج التحقق المحلي
-
-بعد تثبيت Node `24.12.0`:
-
-- `npm install`: اكتمل؛ صفر ثغرات مُعلنة.
-- `npm test`: نجحت 30/30 اختبارات، بما فيها اختبارات Supabase Auth محلية مع عميل mock للتسجيل والدخول والتحقق وإعادة التعيين وتحديث كلمة المرور وGoogle.
-- `npm run build`: نجح بلا تحذير أحجام. ملف الدخول `489.85 kB` (`130.47 kB` gzip)، وقطعة لوحة الإدارة المحمّلة عند الطلب `41.93 kB` (`12.49 kB` gzip).
-- `node --check` لملفات `script.js` و`supabase-client.js` و`supabase-auth.js` والاختبار الجديد، و`git diff --check`: ناجحة.
-- `deno check` لـ`supabase/functions/app-api/index.ts`: ناجح بـDeno `2.9.9`.
-- `deno fmt --check` لا يطابق تنسيق الملف الكامل؛ لم أُشغّل التنسيق على الملف كله لتجنب diff واسع غير متعلق بالمهمة.
-- فحص ملفات المصدر التنفيذية في الشجرة الحالية لم يجد استدعاءات Firebase؛ ملفات Firebase الأصلية محذوفة محليًا مقارنةً بـ`HEAD` لكنها ما زالت قابلة للاسترجاع من Git. هذا الفحص لا يثبت حالة مشروع Firebase أو نقل مستخدميه وبياناته؛ راجع تقرير التدقيق قبل النشر.
-
-اختبارات Auth الجديدة تنفذ مسارات العميل ضد عميل Supabase mock محليًا؛ لا تنشئ حسابًا أو تغيّر بيانات المشروع. لذلك لا تثبت وصول رسالة بريد، أو نجاح OAuth/استعادة على الحساب الحي، أو جاهزية RLS من جلسة مستخدم.
-
-## المطلوب قبل الإطلاق اليدوي
-
-1. تدوير مفتاح الخدمة المتأثر في Supabase Dashboard ثم التأكد من أن `SUPABASE_URL` و`SUPABASE_SERVICE_ROLE_KEY` في Edge Function Secrets يخصّان الأساسي. جرد الأسرار يعرض الاسمين لكن القيم مخفية ولم أتحقق منها؛ لا ترسلها في المحادثة.
-2. تحقق من callback Google في Supabase وGoogle Cloud لكل بيئة؛ Google OAuth مفعّل حاليًا في الأساسي ولم تتغير إعداداته. لا تُرسل client secret في المحادثة. أضف عنوان Preview الدقيق إلى redirect allow-list قبل اختباره هناك.
-3. ضبط SMTP مخصص إذا كان مطلوبًا اختبار تأكيد/استعادة البريد بصورة موثوقة؛ إعداد SMTP الحالي غير مكتمل. لا تُنشئ حسابات اختبار على الأساسي قبل اعتماد بريد اختبار مخصص.
-4. تشخيص Realtime مع دعم Supabase: `wal_level=logical` والـpublication صحيحان، لكن الخدمة لا تتصل بقاعدة البيانات ولا توجد logical slots ظاهرة. لا تنشئ slot يدويًا ولا تغيّر قاعدة البيانات إلى أن يحدد دعم Supabase السبب.
-5. بعد اكتمال الأسرار وOAuth ووجود Preview للفرع الحالي، نشر `app-api` على الأساسي فقط ثم اختبار auth والمحادثات وStorage والصلاحيات بحساب اختبار دون حذف بيانات. لا تستخدم Migration Preview ولا `supabase db push` قبل مطابقة سجل migrations.
-6. لا يُنشر التطبيق النهائي أو Production تلقائيًا؛ أي اختبار Vercel يتطلب Preview منفصلًا للفرع الحالي. غياب استدعاءات Firebase من المصدر التنفيذي الحالي لا يثبت نقل المستخدمين والبيانات ولا يغيّر حالة النشر القديم.
+`npm test` and `npm run build` cover the local application and its Supabase contracts. They do not prove that a live account can reach an Edge Function. The current Preview reported an Edge Function request failure, so verify the sign-in, owner claim, and database-backed administration flow in the Preview before treating it as operational. See [Supabase verification](docs/supabase-verification.md) and [authentication implementation](docs/auth-implementation.md).

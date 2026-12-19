@@ -1,42 +1,35 @@
-# استكمال مصادقة Anmessa عبر Supabase Auth
+# Supabase Auth implementation
 
-## إطار العمل
+## Client flows
 
-التطبيق واجهة SPA مبنية بـ **Vite 8 وJavaScript عادي (Vanilla JS)**، ويستخدم `@supabase/supabase-js` v2. لا يستخدم React أو إطار واجهات آخر. عميل Supabase المشترك موجود في `supabase-client.js`، وعزل عمليات المصادقة القابلة للاختبار في `supabase-auth.js`.
+The Vite SPA uses `@supabase/supabase-js` v2. Shared client setup is in `supabase-client.js`, and browser authentication actions are isolated in `supabase-auth.js`.
 
-## ما ينفذه الكود
+The application supports:
 
-- إنشاء الحساب عبر `supabase.auth.signUp` بالبريد وكلمة المرور واسم العرض الاختياري.
-- طلب تأكيد البريد بتوجيه رابط التأكيد إلى عنوان التطبيق. لا يحتفظ العميل بجلسة غير مؤكدة؛ كما يمنع تسجيل الدخول بالبريد إن أعاد Supabase مستخدمًا غير مؤكد.
-- تسجيل الدخول عبر `supabase.auth.signInWithPassword`.
-- «نسيت كلمة المرور؟» يرسل `supabase.auth.resetPasswordForEmail` إلى عنوان التطبيق.
-- رابط الاستعادة يُعالج عبر Supabase PKCE و`detectSessionInUrl`; تعرض الواجهة نموذج كلمة المرور الجديدة وتأكيدها، ولا يسمح بتحديثها ما لم توجد جلسة استعادة صالحة. التحديث يمر عبر `supabase.auth.updateUser`.
-- تسجيل Google بقي عبر `supabase.auth.signInWithOAuth({ provider: 'google' })`؛ لم تُغيّر إعداداته السحابية.
-- رسائل حالة العمليات وأخطائها تظهر بالعربية والإنجليزية. أضيفت معالجة آمنة لأخطاء callback دون عرض نص الخطأ غير الموثوق القادم من الرابط.
-- شاشة المصادقة تحافظ على هوية التصميم، وتدعم الوضعين الفاتح والداكن مع حفظ اختيار المظهر محليًا.
+- Email registration and sign-in.
+- Email confirmation and password-reset links.
+- Password updates through a valid recovery session.
+- Google sign-in through Supabase Auth using the PKCE flow.
+- Arabic and English feedback for authentication errors.
 
-## إعدادات المشروع الحي التي قُرئت
+The browser only receives the public Supabase URL and publishable key. Server-side credentials are not part of the client configuration.
 
-فحص Auth كان **قراءة فقط** ولم يغيّر أي إعداد أو سجل:
+## Profile and owner role setup
 
-- تسجيل البريد مفعّل، وتأكيد البريد مطلوب (`mailer_autoconfirm=false`).
-- Google OAuth مفعّل حاليًا.
-- `site_url` وredirect allow-list يتضمنان Production وlocalhost، لكن لا يتضمنان Preview لهذا الفرع.
-- لا يوجد SMTP مخصص ظاهر في إعداد Auth؛ لذلك لم يُختبر تسليم رسالة حقيقية.
-- قائمة Edge Functions للمشروع الأساسي فارغة. جلسة Supabase Auth لا تعتمد على `app-api` مباشرة، لكن استكمال تهيئة الملف الشخصي واستخدام التطبيق بعد الدخول يعتمدان عليها في الشيفرة الحالية.
+After sign-in, the application calls `app-api` to create or refresh the Supabase profile and load the user's role. The project owner is verified server-side using the authenticated Supabase user and the configured Google identity. The owner claim is saved to `profiles` and `system_settings`; the Edge Function enforces permissions for subsequent administration requests.
 
-لم تُنشأ حسابات اختبار، ولم تُرسل رسائل، ولم تُعدّل بيانات أو إعدادات سحابية، ولم يُنشر التطبيق.
+A verified owner sees an administration entry while role setup is pending. Opening it calls the owner-claim action and opens the panel only after Supabase confirms the owner role. This UI visibility is not an authorization grant; all administrative reads and writes are checked again by the Edge Function.
 
-## الاختبارات
+## Environment and testing
 
-`npm test` يشغّل الآن 36 اختبارًا محليًا؛ اختبارات المصادقة تستخدم عميل Supabase mock للتحقق من طلبات التسجيل والدخول والتأكيد واستعادة كلمة المرور وتحديثها وسلوك Google، مع اختبارات رسائل النجاح/الفشل والواجهة. في آخر إعادة تحقق نجح `npm run build` وفحوص `node --check script.js` و`deno check supabase/functions/app-api/index.ts` و`git diff --check`.
+Configure the exact Preview or local site URL in Supabase Auth redirect settings before testing sign-in. Do not use Production credentials or deploy Production as part of this branch task. OAuth has not been tested live in this task.
 
-هذه الاختبارات تثبت أن العميل يرسل طلبات Supabase الصحيحة وتتعامل الواجهة مع الاستجابات، لكنها **لا تثبت** وصول البريد أو نجاح الدخول/الاستعادة على حساب حي. الاختبار الحي يحتاج صندوق بريد اختباريًا مخصصًا، وتهيئة SMTP مناسبة، وعنوان Preview مسموحًا. لم يُستخدم بريد حقيقي أو حساب إنتاجي دون إذن صريح.
+Local tests use mocks for authentication behavior. They verify request construction and client-side feedback, but do not prove real email delivery, OAuth completion, or Edge Function connectivity. Use `npm test` and `npm run build` for local verification, then separately test the signed-in Preview flow.
 
-## ملفات التنفيذ
+## Relevant files
 
-- `supabase-auth.js`: عمليات Auth المعزولة والرسائل الثنائية واختبارات العميل.
-- `supabase-client.js`: إنشاء عميل Supabase ومراقبة الجلسة والربط بين التطبيق وعمليات Auth.
-- `script.js`: نماذج الدخول والتسجيل والاستعادة وتغيير كلمة المرور ورسائل الواجهة.
-- `style.css`: شكل شاشة المصادقة ووضعا المظهر.
-- `scripts/test/supabase-auth.test.mjs`: اختبارات عقدية بعميل mock.
+- `supabase-auth.js`: isolated Supabase Auth actions and localized messages.
+- `supabase-client.js`: client configuration, session state, profile role lookup, and Edge Function calls.
+- `script.js`: authentication UI, profile bootstrap, and owner setup flow.
+- `supabase/functions/app-api/index.ts`: server-side profile bootstrap, owner claim, and application API.
+- `scripts/test/supabase-auth.test.mjs`: mocked Auth contract tests.

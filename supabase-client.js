@@ -146,8 +146,14 @@ export async function callAppApi(name, payload = {}) {
       if (context && typeof context.json === 'function') responseBody = await context.json();
     } catch { /* Keep the generic SDK error when the edge response is not JSON. */ }
     const details = responseBody?.error || responseBody || {};
-    const wrapped = new Error(String(details.message || error.message || 'تعذر إتمام العملية.'));
-    wrapped.code = String(details.code || error.name || 'supabase/function-error');
+    const fetchFailed = error.name === 'FunctionsFetchError'
+      || /failed to send a request to the edge function/i.test(String(error.message || ''));
+    const wrapped = new Error(fetchFailed
+      ? 'تعذر الاتصال بخدمة Supabase. تحقق من اتصال الإنترنت ثم حاول مجددًا.'
+      : String(details.message || error.message || 'تعذر إتمام العملية.'));
+    wrapped.code = fetchFailed
+      ? 'supabase/function-unreachable'
+      : String(details.code || error.name || 'supabase/function-error');
     wrapped.status = Number(error.context?.status) || 0;
     throw wrapped;
   }
