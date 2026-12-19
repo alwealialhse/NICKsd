@@ -17,8 +17,12 @@ Cloud changes for this branch are limited to Vercel Preview and the Supabase Pre
 
 The owner claim remains server-authoritative: the Edge Function verifies the Supabase user, verified Google identity, designated owner email, profile, and project-owner setting before returning the owner role. No role was granted directly from the browser or by manual database mutation.
 
-A read-only check after the user's report found no profile row for the designated account and no `project_owner` setting. The bootstrap had not completed. The screenshot's `supabase/function-unreachable` code indicates the browser could not complete its direct cross-origin function request; the same-origin Vercel route is intended to bypass that browser CORS/network path while retaining the same signed-in user's authorization.
+Read-only checks found the designated account exists in Supabase Auth and has a confirmed Google identity, but it has no application profile and `system_settings.project_owner` is absent. The `bootstrap_profile` and `claim_project_owner` functions are owned by `postgres`, run as `SECURITY DEFINER`, and are executable by `service_role` only; `anon` and `authenticated` cannot execute them. RLS is enabled for `profiles` and `system_settings`. This does not show a missing database grant: it shows that the authenticated bootstrap has not completed. Do not loosen RLS or assign the owner role directly to hide this symptom.
 
-## Local checks and remaining verification
+The screenshot's `supabase/function-unreachable` code indicates the browser could not complete its direct cross-origin function request; the same-origin Vercel route is intended to bypass that browser CORS/network path while retaining the same signed-in user's authorization. A signed-in Preview request still must be confirmed before claiming the profile/owner bootstrap is fixed.
+
+## Entry feedback and remaining verification
+
+Successful sign-in and automatic profile-bootstrap failures no longer create transient entry toasts. Bootstrap failures remain in the diagnostic console, and the designated owner's setup card still shows the actionable status and retry control. Explicit user actions continue to show their own feedback.
 
 `npm test` and `npm run build` should be run after code changes. Unit tests verify the same-origin proxy's method, origin, token forwarding, and error handling. They do not prove that the deployed Vercel function can reach Supabase or that the signed-in owner can open the panel. Confirm that flow in Preview; do not treat healthy service status as an end-to-end test.

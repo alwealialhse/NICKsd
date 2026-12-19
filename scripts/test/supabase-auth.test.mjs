@@ -211,3 +211,18 @@ test('authentication screens connect all forms and render bilingual feedback in 
   assert.match(styles, /\.light-preview \.auth-page/);
   assert.match(styles, /\.auth-message-english/);
 });
+
+test('successful sign-in and automatic Supabase bootstrap failures do not show entry toasts', () => {
+  const app = readFileSync(resolve('script.js'), 'utf8');
+  const authListenerStart = app.indexOf('onAuthStateChanged(auth, (user, event) => {');
+  const authListenerEnd = app.lastIndexOf("document.getElementById('app-shell')?.classList.toggle");
+  assert.ok(authListenerStart >= 0 && authListenerEnd > authListenerStart);
+  const authListener = app.slice(authListenerStart, authListenerEnd);
+  assert.doesNotMatch(authListener, /toastAuthResult\(/);
+  const bootstrapCatchStart = authListener.indexOf('.catch(error => {', authListener.indexOf('bootstrapSupabaseUser(nextUser)'));
+  assert.ok(bootstrapCatchStart >= 0);
+  const bootstrapCatch = authListener.slice(bootstrapCatchStart);
+  assert.match(bootstrapCatch, /setAuthError\(error\)/);
+  assert.match(bootstrapCatch, /console\.warn\('Supabase profile bootstrap failed:/);
+  assert.doesNotMatch(bootstrapCatch, /toast(?:AuthError)?\(/);
+});

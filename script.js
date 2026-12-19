@@ -2370,10 +2370,6 @@ function toast(message) {
 function toastAuthResult(arabic, english) {
   toast(`${arabic} · ${english}`);
 }
-function toastAuthError(error) {
-  const copy = authErrorMessages(error);
-  toast(`${copy.ar} · ${copy.en}`);
-}
 function clearAuthFeedback() {
   state.authError = '';
   state.authErrorEnglish = '';
@@ -5154,9 +5150,6 @@ onAuthStateChanged(auth, (user, event) => {
     state.modal = null;
     state.authBusy = false;
   }
-  if (nextUser && event === 'SIGNED_IN' && !auth.passwordRecoveryPending) {
-    toastAuthResult('تم تسجيل الدخول بنجاح.', 'Signed in successfully.');
-  }
   if (nextUser && !state.authBusy) openIncomingObjectLink();
   render(true);
   if (nextUser) {
@@ -5178,7 +5171,6 @@ onAuthStateChanged(auth, (user, event) => {
       state.roleReady = false;
       state.authBusy = false;
       setAuthError(error);
-      toastAuthError(error);
       console.warn('Supabase profile bootstrap failed:', error?.code || error?.message);
       render(false);
     });
