@@ -226,10 +226,22 @@ export function authErrorMessages(error) {
     ? { ar: `${copy.ar} (تفاصيل: ${diagnostic})`, en: `${copy.en} (Details: ${diagnostic})` }
     : { ...copy };
 
-  if (code === 'supabase/configuration-missing') {
+  if (code === 'supabase/configuration-missing' || code === 'supabase/proxy-configuration-missing') {
     return withDiagnostic({
       ar: 'إعدادات Supabase العامة غير موجودة في هذه المعاينة.',
       en: 'Public Supabase configuration is missing from this Preview deployment.'
+    });
+  }
+  if (code === 'supabase/proxy-upstream-unavailable') {
+    return withDiagnostic({
+      ar: 'وصل الطلب إلى خادم المعاينة لكن الخادم لم يتمكن من الوصول إلى Supabase.',
+      en: 'The Preview server received the request but could not reach Supabase.'
+    });
+  }
+  if (code === 'supabase/proxy-invalid-response') {
+    return withDiagnostic({
+      ar: 'وصل الطلب إلى المعاينة لكن استجابة واجهة الخادم غير صالحة.',
+      en: 'The request reached the Preview, but its API response was invalid.'
     });
   }
   if (code === 'supabase/function-unreachable' || error?.name === 'FunctionsFetchError' || error?.name === 'FunctionsRelayError') {

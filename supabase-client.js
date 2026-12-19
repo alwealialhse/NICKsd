@@ -134,11 +134,57 @@ function configured() {
   }
 }
 
+function shouldUseVercelAppApiProxy() {
+  if (typeof window === 'undefined') return false;
+  const hostname = String(window.location?.hostname || '').toLowerCase();
+  return hostname.endsWith('.vercel.app');
+}
+
+async function invokeVercelAppApiProxy(body) {
+  let sessionResult;
+  try { sessionResult = await supabase.auth.getSession(); }
+  catch (error) { return { data: null, error }; }
+  if (sessionResult?.error) return { data: null, error: sessionResult.error };
+
+  const headers = { 'Content-Type': 'application/json' };
+  const accessToken = sessionResult?.data?.session?.access_token;
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+
+  try {
+    const response = await fetch('/api/app-api', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+      cache: 'no-store'
+    });
+    const responseText = await response.text();
+    let responseBody = null;
+    try { responseBody = responseText ? JSON.parse(responseText) : null; }
+    catch {
+      responseBody = { error: { code: 'supabase/proxy-invalid-response', message: 'تعذر قراءة استجابة خادم المعاينة.' } };
+    }
+    if (!response.ok) {
+      const error = new Error('Edge Function returned a non-2xx status code');
+      error.name = 'FunctionsHttpError';
+      error.context = { status: response.status, json: async () => responseBody };
+      return { data: null, error };
+    }
+    return { data: responseBody, error: null };
+  } catch (cause) {
+    const error = new Error('Failed to send a request to the same-origin Supabase proxy');
+    error.name = 'FunctionsFetchError';
+    error.context = cause;
+    return { data: null, error };
+  }
+}
+
 export async function callAppApi(name, payload = {}) {
   configured();
-  const { data, error } = await supabase.functions.invoke('app-api', {
-    body: { action: String(name), payload: payload && typeof payload === 'object' ? payload : {} }
-  });
+  const body = { action: String(name), payload: payload && typeof payload === 'object' ? payload : {} };
+  const { data, error } = shouldUseVercelAppApiProxy()
+    ? await invokeVercelAppApiProxy(body)
+    : await supabase.functions.invoke('app-api', { body });
   if (error) {
     let responseBody = null;
     try {

@@ -70,6 +70,17 @@ test('every browser app API action has a matching local Supabase Edge Function h
   assert.deepEqual([...browserActions].sort(), [...edgeActions].sort());
 });
 
+test('Vercel browser requests use a same-origin API proxy while the server still forwards the user session', () => {
+  const client = readFileSync(resolve(root, 'supabase-client.js'), 'utf8');
+  const proxy = readFileSync(resolve(root, 'api/app-api.js'), 'utf8');
+  assert.match(client, /hostname\.endsWith\('\.vercel\.app'\)/);
+  assert.match(client, /fetch\('\/api\/app-api'/);
+  assert.match(client, /supabase\.auth\.getSession\(\)/);
+  assert.match(proxy, /authorization,\s*'Bearer|authorization\s*,/i);
+  assert.match(proxy, /authorization,\s*\n\s*'content-type'/i);
+  assert.doesNotMatch(proxy, /SUPABASE_SERVICE_ROLE_KEY|service_role/i);
+});
+
 test('the admin panel is code-split and only loaded when requested', () => {
   const app = readFileSync(resolve(root, 'script.js'), 'utf8');
   assert.match(app, /import\(['"]\.\/admin\.js['"]\)/);

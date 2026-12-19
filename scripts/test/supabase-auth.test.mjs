@@ -177,6 +177,10 @@ test('Supabase bootstrap errors expose safe stage, code, and HTTP diagnostics in
   const serverFailure = authErrorMessages({ code: 'internal', status: 500, bootstrapStage: 'load-user-preferences' });
   assert.match(serverFailure.ar, /وصل الطلب إلى Supabase/);
   assert.match(serverFailure.en, /HTTP 500/);
+
+  const proxyFailure = authErrorMessages({ code: 'supabase/proxy-upstream-unavailable', status: 502, bootstrapStage: 'ensure-user-profile' });
+  assert.match(proxyFailure.ar, /خادم المعاينة/);
+  assert.match(proxyFailure.en, /HTTP 502/);
 });
 
 test('missing runtime configuration blocks authentication before a request is made', async () => {
