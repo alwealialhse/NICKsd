@@ -1,19 +1,19 @@
 /* Anmessa — interactive app experience. */
 import {
   auth,
-  callFirebaseFunction,
-  disableFirebaseMessaging,
-  enableFirebaseMessaging,
-  firebaseAuthErrorMessage,
+  callBackend,
+  disableAppNotifications,
+  enableAppNotifications,
+  authErrorMessage,
   getCurrentUserRole,
-  listenForFirebaseMessages,
+  listenForAppNotifications,
   onAuthStateChanged,
   signOutCurrentUser,
   signInWithProvider,
-  storage,
+  supabase,
+  getSignedMediaUrl,
   updateCurrentUserProfile
-} from './firebase.js';
-import { getDownloadURL, ref as firebaseStorageRef, uploadBytes } from 'firebase/storage';
+} from './supabase.js';
 import { adminPageMarkup, mountAdminPanel } from './admin.js';
 import {
   createCommunityPost,
@@ -298,9 +298,9 @@ function restoreUserData(uid) {
     if (typeof data.profileBio === 'string') state.profileBio = data.profileBio;
     if (typeof data.profileCover === 'string') state.profileCover = data.profileCover;
     if (data.appSettings && typeof data.appSettings === 'object') state.appSettings = { ...state.appSettings, ...data.appSettings };
-    if (state.appSettings.notifications) {
-      try { if (!localStorage.getItem('animeira-fcm-token')) state.appSettings.notifications = false; }
-      catch { state.appSettings.notifications = false; }
+    if (state.appSettings.notifications
+      && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) {
+      state.appSettings.notifications = false;
     }
     if (Array.isArray(data.chatMuted)) state.chatMuted = new Set(data.chatMuted);
     if (Array.isArray(data.chatBlocked)) state.chatBlocked = new Set(data.chatBlocked);
@@ -640,7 +640,7 @@ function groupArtwork(group, activity = false) {
     : `<span class="group-art-placeholder ${activity ? 'activity-art-placeholder' : ''}" aria-hidden="true">${icon('users')}</span>`;
 }
 
-// Static demo records have been removed. Real catalog/community records are read from Firebase.
+// Static demo records have been removed. Real catalog/community records are read from Supabase.
 const stories = [];
 const groups = [];
 const chats = [];
@@ -949,7 +949,7 @@ function adminAccessRoleLabel(role) {
 }
 function adminAccessDirectoryContent() {
   if (state.adminAccessPeopleError) {
-    return `<div class="admin-access-error"><p>تعذر تحميل القائمة. تحقق من اتصال Firebase ثم أعد المحاولة.</p><button type="button" data-action="refresh-admin-directory">إعادة المحاولة</button></div>`;
+    return `<div class="admin-access-error"><p>تعذر تحميل القائمة. تحقق من اتصال Supabase ثم أعد المحاولة.</p><button type="button" data-action="refresh-admin-directory">إعادة المحاولة</button></div>`;
   }
   if (!Array.isArray(state.adminAccessPeople)) return '<p class="admin-access-empty">جار تحميل قائمة الصلاحيات…</p>';
   if (!state.adminAccessPeople.length) return '<p class="admin-access-empty">لا توجد حسابات فعّالة بصلاحية دخول لوحة الإدارة.</p>';
@@ -977,7 +977,7 @@ async function loadAdminAccessDirectory(force = false) {
     const people = [];
     let pageToken;
     do {
-      const result = await callFirebaseFunction('listAdminUsers', {
+      const result = await callBackend('listAdminUsers', {
         pageSize: 1000,
         ...(pageToken ? { pageToken } : {})
       });
@@ -993,7 +993,7 @@ async function loadAdminAccessDirectory(force = false) {
   } catch (error) {
     if (state.adminAccessPeopleRequest !== requestId || state.authUser?.uid !== uid) return;
     state.adminAccessPeopleError = error?.code || error?.message || 'unknown-error';
-    console.warn('Could not load Firebase admin access directory:', state.adminAccessPeopleError);
+    console.warn('Could not load Supabase admin access directory:', state.adminAccessPeopleError);
   } finally {
     if (state.adminAccessPeopleRequest !== requestId) return;
     state.adminAccessPeopleLoading = false;
@@ -1015,10 +1015,8 @@ function walletRetryButton(className = 'wallet-retry-btn') {
     : '';
 }
 function callableArabicMessage(error, fallback) {
-  let message = String(error?.message || '').trim();
-  const separator = message.lastIndexOf(':');
-  if (separator >= 0) message = message.slice(separator + 1).trim();
-  return message && message.length <= 180 && /[\u0600-\u06FF]/.test(message) ? message : fallback;
+  const message = authErrorMessage(error);
+  return message && !message.startsWith('تعذر إتمام العملية.') ? message : fallback;
 }
 function morePage() {
   const accountName = currentAccountName();
@@ -1026,7 +1024,7 @@ function morePage() {
   const accountCount = knownAccountsForDisplay().length;
   const canAddAccount = accountCount < MAX_KNOWN_ACCOUNTS;
   const ownerSetupCard = state.authUser?.email?.trim().toLowerCase() === OWNER_ACCOUNT_EMAIL && state.userRole === 'member'
-    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimNotice || 'تعذر التحقق من صلاحية المالك بعد. تأكد من تسجيل الدخول بحساب Google الموثق ثم أعد المحاولة.')}</p><button data-action="retry-owner-claim">إعادة المحاولة عبر Firebase</button></div>`
+    ? `<div class="owner-setup-card"><strong>إعداد حساب المالك</strong><p>${esc(state.ownerClaimNotice || 'تعذر التحقق من صلاحية المالك بعد. تأكد من تسجيل الدخول بحساب Google الموثق ثم أعد المحاولة.')}</p><button data-action="retry-owner-claim">إعادة المحاولة عبر Supabase</button></div>`
     : '';
   const catHTML = categories.map(cat => `<button class="mini-category" data-action="more-item" data-title="${esc(cat.name)}"><span class="category-icon" style="background:${cat.color}">${icon(cat.icon)}</span><span>${esc(cat.name)}</span></button>`).join('');
   return `<div class="more-page">
@@ -1315,7 +1313,7 @@ function ensureFollowCounts(uid) {
     if (state.authUser?.uid !== viewerUid || state.followCountsRequests[targetUid] !== requestVersion) return;
     state.followCounts[targetUid] = { error: true };
     state.followCountsLoading.delete(targetUid);
-    console.warn('Could not load Firebase follow counts:', error?.code || error?.message);
+    console.warn('Could not load Supabase follow counts:', error?.code || error?.message);
     if (isFollowCountVisible(targetUid)) render(false);
   });
 }
@@ -1334,7 +1332,7 @@ async function loadFollowListPage() {
   } catch (error) {
     if (state.followListRequest !== requestId || state.authUser?.uid !== viewerUid || state.followListUid !== targetUid) return;
     state.followListError = error?.code || error?.message || 'unknown-error';
-    console.warn('Could not load Firebase follow list:', state.followListError);
+    console.warn('Could not load Supabase follow list:', state.followListError);
   } finally {
     if (state.followListRequest !== requestId) return;
     state.followListLoading = false;
@@ -1397,7 +1395,7 @@ function render(resetScroll = true) {
       if (state.authUser?.uid !== uid) return;
       state.walletStatus = 'error';
       state.walletError = error?.code || error?.message || 'unknown-error';
-      console.warn('Could not load Firebase wallet:', state.walletError);
+      console.warn('Could not load Supabase wallet:', state.walletError);
       render(false);
     });
   }
@@ -1427,7 +1425,7 @@ function render(resetScroll = true) {
       if (state.authUser?.uid !== uid) return;
       state.cloudPostsLoaded = true;
       state.cloudPostsLoading = false;
-      console.warn('Could not load Firebase community posts:', error?.code || error?.message);
+      console.warn('Could not load Supabase community posts:', error?.code || error?.message);
       render(false);
     });
   }
@@ -1444,7 +1442,7 @@ function render(resetScroll = true) {
       if (state.authUser?.uid !== uid) return;
       state.remoteCatalogLoaded = true;
       state.remoteCatalogLoading = false;
-      console.warn('Could not load Firebase catalog:', error?.code || error?.message);
+      console.warn('Could not load Supabase catalog:', error?.code || error?.message);
     });
   }
   if (state.authUser && !state.appConfigLoaded && !state.appConfigLoading) {
@@ -2288,7 +2286,7 @@ function renderModal() {
     const post = relatedPosts.find(item => item.id === id);
     const commentCount = Number(post?.comments ?? starter.length) || 0;
     const commentContent = state.cloudCommentsLoading.has(id) && !starter.length
-      ? '<p class="member-empty">جار تحميل التعليقات من Firebase…</p>'
+      ? '<p class="member-empty">جار تحميل التعليقات من Supabase…</p>'
       : starter.length ? starter.map((person,index)=>{
         const commentKey=`${id}:${person.id||person.name}:${index}`;
         const time = person.time ? `<div class="post-time">${esc(person.time)}</div>` : '';
@@ -2398,7 +2396,7 @@ function toggleLike(id) {
     if (wasLiked) state.liked.add(id); else state.liked.delete(id);
     persistUserData();
     render(false);
-    toast(firebaseAuthErrorMessage(error));
+    toast(authErrorMessage(error));
   });
 }
 function toggleFollow(name, targetUid = '') {
@@ -2425,7 +2423,7 @@ function toggleFollow(name, targetUid = '') {
       if (wasFollowing) state.followed.add(targetUid); else state.followed.delete(targetUid);
       persistUserData();
       render(false);
-      toast(firebaseAuthErrorMessage(error));
+      toast(authErrorMessage(error));
     });
     return;
   }
@@ -2535,63 +2533,51 @@ function openGroupMembers() {
   render(true);
 }
 const roleBootstrapByUid = new Map();
-function bootstrapFirebaseRole(user) {
+function bootstrapSupabaseRole(user) {
   if (!user?.uid) return Promise.resolve('guest');
   if (roleBootstrapByUid.has(user.uid)) return roleBootstrapByUid.get(user.uid);
   const task = (async () => {
-    // Owner bootstrap is permitted only by the callable's server-side checks of
-    // the verified Google account and the single-owner Firestore record.
-    if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
-      try {
-        await callFirebaseFunction('claimProjectOwner');
-        state.ownerClaimNotice = '';
-      } catch (error) {
-        state.ownerClaimNotice = error?.message || firebaseAuthErrorMessage(error);
-        console.warn('Owner claim was not completed:', error?.code || error?.message);
-      }
-    }
+    let profile = null;
     try {
-      const profile = await callFirebaseFunction('ensureUserProfile');
+      profile = await callBackend('ensureUserProfile');
       if (['public', 'private'].includes(profile?.visibility)) {
         state.appSettings.privateProfile = profile.visibility === 'private';
         if (typeof profile.bio === 'string') state.profileBio = profile.bio;
-        state.profileCover = typeof profile.coverURL === 'string' ? profile.coverURL : '';
+        state.profileCover = await getSignedMediaUrl(profile.coverURL || '').catch(() => '');
         persistUserData();
       }
-    } catch (error) { console.warn('Firebase profile bootstrap was not completed:', error?.code || error?.message); }
-    try { await user.getIdToken(true); } catch { /* Continue to read the current cached claim. */ }
-    try { return await getCurrentUserRole(user, true); }
-    catch { return 'member'; }
+    } catch (error) {
+      console.warn('Supabase profile bootstrap was not completed:', error?.code || error?.message);
+    }
+    // The profile must exist first; the database RPC then verifies the Google
+    // provider and email against the authenticated Supabase session.
+    if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
+      try {
+        await callBackend('claimProjectOwner');
+        state.ownerClaimNotice = '';
+      } catch (error) {
+        state.ownerClaimNotice = error?.message || authErrorMessage(error);
+        console.warn('Owner claim was not completed:', error?.code || error?.message);
+      }
+    }
+    try { return await getCurrentUserRole(user); }
+    catch { return ['guest', 'member', 'moderator', 'admin', 'owner'].includes(profile?.role) ? profile.role : 'guest'; }
   })();
   roleBootstrapByUid.set(user.uid, task);
   return task;
 }
 
-async function finishFirebaseAuthentication(operation) {
+async function beginSupabaseAuthentication(options = {}) {
   if (state.authBusy) return;
   state.authBusy = true;
   state.authError = '';
   render(false);
   try {
-    const credential = await operation;
-    if (!credential?.user) throw new Error('Google sign-in returned no user.');
-    if (state.authUser?.uid !== credential.user.uid) {
-      resetUserData();
-      restoreUserData(credential.user.uid);
-    }
-    state.authUser = credential.user;
-    rememberKnownAccount(credential.user);
-    state.authReady = true;
-    state.userRole = await bootstrapFirebaseRole(credential.user);
-    state.roleReady = true;
-    state.page = 'home';
-    state.modal = null;
-    state.authError = '';
-    render(true);
-    if (incomingObjectLink()) openIncomingObjectLink();
-    toast('تم تسجيل الدخول بحساب Google');
+    await signInWithProvider('google', options);
+    // Supabase OAuth navigates back to this page; the auth-state listener
+    // restores the session and performs the account bootstrap after the redirect.
   } catch (error) {
-    state.authError = firebaseAuthErrorMessage(error);
+    state.authError = authErrorMessage(error);
     render(false);
   } finally {
     state.authBusy = false;
@@ -2635,17 +2621,17 @@ function handleAction(action, button) {
       if (state.authUser?.email?.trim().toLowerCase() !== OWNER_ACCOUNT_EMAIL) return toast('هذا الإجراء مخصص لحساب المالك.');
       void (async () => {
         try {
-          await callFirebaseFunction('claimProjectOwner');
+          await callBackend('claimProjectOwner');
           await auth.currentUser?.getIdToken(true);
           state.userRole = await getCurrentUserRole(auth.currentUser, true);
           state.roleReady = true;
           state.ownerClaimNotice = '';
           render(true);
-          toast(state.userRole === 'owner' ? 'تم تثبيت رتبة المالك عبر Firebase.' : 'تعذر تحديث رتبة المالك؛ تحقق من Firebase.');
+          toast(state.userRole === 'owner' ? 'تم تثبيت رتبة المالك عبر Supabase.' : 'تعذر تحديث رتبة المالك؛ تحقق من Supabase.');
         } catch (error) {
-          state.ownerClaimNotice = error?.message || firebaseAuthErrorMessage(error);
+          state.ownerClaimNotice = error?.message || authErrorMessage(error);
           render(false);
-          toast(firebaseAuthErrorMessage(error));
+          toast(authErrorMessage(error));
         }
       })();
       break;
@@ -2899,29 +2885,27 @@ function handleAction(action, button) {
     case 'auth-provider':
       if (button.dataset.provider !== 'google') return toast('تسجيل الدخول متاح عبر Google فقط.');
       if (state.authUser && knownAccountsForDisplay().length >= MAX_KNOWN_ACCOUNTS) return toast(`وصلت إلى الحد الأقصى وهو ${MAX_KNOWN_ACCOUNTS} حسابات.`);
-      void finishFirebaseAuthentication(signInWithProvider('google', { selectAccount: true }));
+      void beginSupabaseAuthentication({ selectAccount: true });
       break;
     case 'add-account': {
       if (knownAccountsForDisplay().length >= MAX_KNOWN_ACCOUNTS) return toast(`لا يمكن إضافة أكثر من ${MAX_KNOWN_ACCOUNTS} حسابات.`);
-      const operation = signInWithProvider('google', { selectAccount: true });
       closeModal();
-      void finishFirebaseAuthentication(operation);
+      void beginSupabaseAuthentication({ selectAccount: true });
       break;
     }
     case 'switch-account': {
       const selected = readKnownAccounts().find(item => item.uid === button.dataset.uid);
       if (!selected) return toast('هذا الحساب غير محفوظ على الجهاز. أعد فتح قائمة الحسابات.');
       if (selected.uid === state.authUser?.uid) return closeModal();
-      const operation = signInWithProvider('google', { selectAccount: true, loginHint: selected.email });
       closeModal();
-      void finishFirebaseAuthentication(operation);
+      void beginSupabaseAuthentication({ selectAccount: true, loginHint: selected.email });
       break;
     }
     case 'remove-account': removeKnownAccount(button.dataset.uid || ''); break;
     case 'auth-sign-out':
       signOutCurrentUser()
         .then(()=>{state.authUser=null;state.modal=null;render(true);toast('تم تسجيل الخروج');})
-        .catch((error)=>toast(firebaseAuthErrorMessage(error)));
+        .catch((error)=>toast(authErrorMessage(error)));
       break;
     case 'toggle-like':
     case 'like-post': toggleLike(id); break;
@@ -2947,7 +2931,7 @@ function handleAction(action, button) {
           state.cloudCommentsLoaded.add(targetId);
           if (state.modal?.type === 'comments' && state.modal.id === targetId) renderModal();
         }).catch(error => {
-          console.warn('Could not load Firebase comments:', error?.code || error?.message);
+          console.warn('Could not load Supabase comments:', error?.code || error?.message);
           state.cloudCommentsLoaded.add(targetId);
         }).finally(() => {
           state.cloudCommentsLoading.delete(targetId);
@@ -3134,22 +3118,22 @@ function handleAction(action, button) {
       if (key === 'notifications') {
         const enable = !state.appSettings.notifications;
         if (enable) {
-          void enableFirebaseMessaging().then(() => {
+          void enableAppNotifications().then(() => {
             state.appSettings.notifications = true;
             persistUserData();
             void connectForegroundMessages();
             render(false);
-            toast('تم تفعيل إشعارات Firebase لهذا الجهاز.');
-          }).catch(error => toast(firebaseAuthErrorMessage(error)));
+            toast('تم تفعيل الإشعارات الفورية داخل التطبيق لهذا الجهاز.');
+          }).catch(error => toast(authErrorMessage(error)));
         } else {
-          void disableFirebaseMessaging().then(() => {
+          void disableAppNotifications().then(() => {
             state.appSettings.notifications = false;
             foregroundMessageUnsubscribe?.();
             foregroundMessageUnsubscribe = null;
             persistUserData();
             render(false);
-            toast('تم إيقاف إشعارات Firebase لهذا الجهاز.');
-          }).catch(error => toast(firebaseAuthErrorMessage(error)));
+            toast('تم إيقاف الإشعارات لهذا الجهاز.');
+          }).catch(error => toast(authErrorMessage(error)));
         }
         break;
       }
@@ -3160,7 +3144,7 @@ function handleAction(action, button) {
         state.appSettings.privateProfile = isPrivate;
         persistUserData();
         render(false);
-        void callFirebaseFunction('updateUserProfile', {
+        void callBackend('updateUserProfile', {
           displayName: state.authUser?.displayName || currentAccountName(),
           bio: state.profileBio || '',
           visibility: isPrivate ? 'private' : 'public'
@@ -3168,7 +3152,7 @@ function handleAction(action, button) {
           state.appSettings.privateProfile = wasPrivate;
           persistUserData();
           render(false);
-          toast(`تعذر تحديث خصوصية الملف في Firebase: ${error.message || 'تحقق من الاتصال.'}`);
+          toast(`تعذر تحديث خصوصية الملف في Supabase: ${error.message || 'تحقق من الاتصال.'}`);
         });
         break;
       }
@@ -3405,7 +3389,7 @@ document.addEventListener('submit', async (event) => {
     } catch (error) {
       if (state.authUser?.uid !== uid) return;
       state.groupCreateBusy = false;
-      console.warn('Could not create a paid Firebase group:', error?.code || error?.message);
+      console.warn('Could not create a paid Supabase group:', error?.code || error?.message);
       if (String(error?.code || '').endsWith('/failed-precondition')) {
         state.walletStatus = 'idle';
         state.walletError = '';
@@ -3436,9 +3420,9 @@ document.addEventListener('submit', async (event) => {
       state.cloudPosts = [remotePost, ...state.cloudPosts.filter(item => item.id !== remotePost.id)];
       persistUserData();
       render(false);
-      toast('تم نشر المنشور في مجتمع Firebase.');
+      toast('تم نشر المنشور في مجتمع Supabase.');
     }).catch(error => {
-      if (state.authUser?.uid === uid) toast(`حُفظ المنشور محليًا لكن تعذرت مزامنته مع Firebase: ${error.message || 'تحقق من الاتصال.'}`);
+      if (state.authUser?.uid === uid) toast(`حُفظ المنشور محليًا لكن تعذرت مزامنته مع Supabase: ${error.message || 'تحقق من الاتصال.'}`);
     });
   } else if (form.dataset.form === 'comment') {
     const value = String(new FormData(form).get('comment') || '').trim();
@@ -3458,7 +3442,7 @@ document.addEventListener('submit', async (event) => {
         post.commentCount = post.comments;
         persistUserData();
         render(false);
-        toast('تم نشر التعليق في Firebase.');
+        toast('تم نشر التعليق في Supabase.');
       }).catch(error => {
         state.comments[id].unshift({ name: currentAccountName(), img: currentAccountAvatar(), text: value, localOnly: true });
         persistUserData();
@@ -3492,38 +3476,40 @@ document.addEventListener('submit', async (event) => {
           const blob = await createProfileCoverBlob(draft);
           const suffix = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
           const path = `profiles/${uid}/cover-${Date.now()}-${suffix}.jpg`;
-          const uploaded = await uploadBytes(firebaseStorageRef(storage, path), blob, {
+          const { data: uploaded, error: uploadError } = await supabase.storage.from('anmessa-files').upload(path, blob, {
             contentType: 'image/jpeg',
-            cacheControl: 'public,max-age=3600'
+            cacheControl: '3600',
+            upsert: false
           });
-          coverURL = await getDownloadURL(uploaded.ref);
+          if (uploadError) throw uploadError;
+          coverURL = `supabase-storage://anmessa-files/${uploaded.path}`;
         }
         if (state.authUser?.uid !== uid) return;
-        const savedProfile = await callFirebaseFunction('updateUserProfile', {
+        const savedProfile = await callBackend('updateUserProfile', {
           displayName,
           bio,
           ...(coverURL ? { coverURL } : {})
         });
         if (coverURL && savedProfile?.coverURL !== coverURL) {
-          throw new Error('لم يؤكد Firebase حفظ الغلاف؛ يلزم تحديث خدمة الملف الشخصي قبل اعتماد الصورة.');
+          throw new Error('لم يؤكد Supabase حفظ الغلاف؛ يلزم تحديث خدمة الملف الشخصي قبل اعتماد الصورة.');
         }
         if (state.authUser?.uid !== uid) return;
         try { await updateCurrentUserProfile(displayName); }
-        catch (error) { console.warn('Firebase already saved the profile name; local auth refresh was deferred:', error?.code || error?.message); }
+        catch (error) { console.warn('Supabase already saved the profile name; local auth refresh was deferred:', error?.code || error?.message); }
         if (state.authUser?.uid !== uid) return;
         state.authUser.displayName = displayName;
         state.profileBio = bio;
-        if (coverURL) state.profileCover = coverURL;
+        if (savedProfile?.coverURL) state.profileCover = await getSignedMediaUrl(savedProfile.coverURL).catch(() => '');
         persistUserData();
         state.profileCoverBusy = false;
         closeModal();
-        toast('تم حفظ الملف الشخصي في Firebase.');
+        toast('تم حفظ الملف الشخصي في Supabase.');
       } catch (error) {
         state.profileCoverBusy = false;
         if (state.authUser?.uid !== uid) return;
         formControls.forEach((control, index) => { control.disabled = previousDisabled[index]; });
         if (submitButton) submitButton.textContent = 'حفظ التغييرات';
-        toast(`تعذر حفظ الملف الشخصي: ${error?.message || 'تحقق من اتصال Firebase ثم حاول مجددًا.'}`);
+        toast(`تعذر حفظ الملف الشخصي: ${error?.message || 'تحقق من اتصال Supabase ثم حاول مجددًا.'}`);
       }
     })();
   } else if (form.dataset.form === 'review') {
@@ -3541,9 +3527,9 @@ document.addEventListener('submit', async (event) => {
     const target = [...state.cloudPosts, ...state.userPosts].find(post => post.id === id && post.cloud);
     closeModal();
     if (target) {
-      void submitContentReport('post', id, reason).then(() => toast('تم إرسال البلاغ إلى فريق الإشراف في Firebase.'))
+      void submitContentReport('post', id, reason).then(() => toast('تم إرسال البلاغ إلى فريق الإشراف في Supabase.'))
         .catch(error => toast(`تعذر حفظ البلاغ: ${error.message || 'تحقق من الاتصال.'}`));
-    } else toast('هذا المنشور التجريبي غير مرتبط بـFirebase؛ لم يتم إرسال البلاغ.');
+    } else toast('هذا المنشور التجريبي غير مرتبط بـSupabase؛ لم يتم إرسال البلاغ.');
   } else if (form.dataset.form === 'chat' || form.dataset.form === 'group-chat') {
     const value = String(new FormData(form).get('message') || '').trim();
     if (!value) return;
@@ -3576,12 +3562,12 @@ let foregroundMessageUnsubscribe = null;
 async function connectForegroundMessages() {
   if (foregroundMessageUnsubscribe || !state.appSettings.notifications || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
-    foregroundMessageUnsubscribe = await listenForFirebaseMessages(payload => {
+    foregroundMessageUnsubscribe = await listenForAppNotifications(payload => {
       const title = payload.notification?.title || 'Anmessa';
       const body = payload.notification?.body || 'لديك إشعار جديد.';
       toast(`${title}: ${body}`);
     });
-  } catch (error) { console.warn('Foreground Firebase Messaging is unavailable:', error?.code || error?.message); }
+  } catch (error) { console.warn('Realtime notifications are unavailable:', error?.code || error?.message); }
 }
 
 onAuthStateChanged(auth, user => {
@@ -3618,7 +3604,7 @@ onAuthStateChanged(auth, user => {
   if (nextUser && !state.authBusy) openIncomingObjectLink();
   render(true);
   if (nextUser) {
-    void bootstrapFirebaseRole(nextUser).then(role => {
+    void bootstrapSupabaseRole(nextUser).then(role => {
       if (version !== authStateVersion || state.authUser?.uid !== nextUser.uid) return;
       if (!['admin', 'owner'].includes(role)) clearAdminAccessDirectory();
       state.userRole = role;

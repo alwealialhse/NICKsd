@@ -1,53 +1,50 @@
-# انميسا Anmessa web app
+# NICKsd — Anmessa
 
-## Local development
+واجهة Anmessa عربية من اليمين إلى اليسار، مبنية باستخدام Vite. يستخدم التطبيق Supabase للمصادقة والبيانات الاجتماعية ومحتوى الإدارة والوسائط الخاصة؛ لا توجد حزمة Firebase مطلوبة من الواجهة أو من هذا المستودع.
 
-Requires Node.js 24.12 or newer and npm.
+## إعداد محلي
+
+المشروع يتطلب Node.js `>=24.12.0`.
 
 ```sh
-npm install
-npm run dev
+npm ci
+cp .env.example .env.local
 ```
 
-Build the static site with:
+ضع مفتاح العميل العام (Publishable Key) لمشروع Supabase في `VITE_SUPABASE_PUBLISHABLE_KEY` داخل `.env.local`. المتغير القديم `VITE_SUPABASE_ANON_KEY` مدعوم للتوافق. ثم شغّل:
 
 ```sh
+npm run dev
 npm run build
 ```
 
-The existing app UI and local account cache remain in place. New social posts, comments, likes, follows, reports, admin content, roles, audit logs, and device tokens use Firebase. Existing local data is not deleted or silently migrated.
+عنوان المشروع الجديد مضبوط في `.env.example` و`supabase/config.toml`: `euuyqxkzpjiznpmkmecw` (`ap-southeast-1`). مفتاح العميل العام مطلوب للتشغيل، ولم يُضمّن في المستودع. لا تضع `service_role` أو كلمة مرور قاعدة البيانات أو سر Google OAuth في متغيرات `VITE_*` أو في ملفات الواجهة.
 
-## Firebase project and deployment
+## قاعدة بيانات Supabase والمصادقة
 
-The client is configured for Firebase project `animesta-60ab4`; `.firebaserc` selects the same project for Firebase CLI commands. Client web configuration is public, while Admin SDK credentials are available only to Cloud Functions through Firebase's managed runtime identity.
+تطابق ملفات `supabase/migrations/` سجل المشروع الجديد، وقد طُبقت الهجرات الثلاث عليه (`fresh_schema`, `supabase_runtime`, `supabase_admin_runtime`). للتحقق من السجل عند إعداد CLI:
 
-Before deploying:
+```sh
+npx supabase login
+npx supabase link --project-ref euuyqxkzpjiznpmkmecw
+npx supabase migration list --linked
+```
 
-1. Enable Google sign-in in Firebase Authentication and add `localhost` and `anmessa.netlify.app` to Authorized domains.
-2. Create/enable Firestore, Cloud Storage, Cloud Functions (region `us-central1`) and Firebase Cloud Messaging in that project. Functions deployment may require a billing-enabled Firebase/Google Cloud plan.
-3. Generate a Web Push certificate key pair in Firebase Cloud Messaging and set `VITE_FIREBASE_VAPID_KEY` in the build environment. Push registration requires HTTPS and browser permission.
-4. Install the Functions dependencies and deploy the Firebase configuration:
+قبل دفع أي هجرة مستقبلية، راجع قائمة الهجرات المحلية والبعيدة لتجنب إعادة تطبيق تغييرات المخطط.
 
-   ```sh
-   cd functions && npm install
-   cd ..
-   npx firebase-tools deploy --only functions,firestore:rules,firestore:indexes,storage --project animesta-60ab4
-   ```
+في إعدادات Supabase الحالية:
 
-### Phone-friendly deployment through GitHub Actions
+1. موفر Google ما زال معطلًا. لإكماله، فعّل **Authentication → Providers → Google** وأدخل Client ID وClient Secret الخاصين بتطبيق OAuth. أضف عنوان رد الاتصال الذي يعرضه Supabase إلى Google Cloud Console؛ للمشروع الحالي هو `https://euuyqxkzpjiznpmkmecw.supabase.co/auth/v1/callback`. لا تحفظ السر في المستودع أو في متغيرات `VITE_*`.
+2. ضُبط **Authentication → URL Configuration** على `https://nicksd-anmessa.vercel.app`. قائمة Redirect URLs الحالية تشمل `https://nicksd-anmessa.vercel.app/**` و`https://nicksd-anmessa-ragnarok-8fd3.vercel.app/**` ومعاينات المشروع `https://nicksd-anmessa-git-*-ragnarok-8fd3.vercel.app/**` والتطوير المحلي `http://localhost:3000/**`.
+3. أضيف `public.notifications` إلى `supabase_realtime`. رغم أن خدمة Realtime تعرض حالة صحية، لا يزال فحص Supabase يعيد `db_connected=false` و`replication_connected=false`؛ لا تعتمد على البث الفوري قبل تأكيد اتصال الخدمة.
+4. أُنشئ مشروع Vercel جديد باسم `nicksd-anmessa` ورُبط بالمستودع، وأُضيفت إليه متغيرات `VITE_SUPABASE_URL` و`VITE_SUPABASE_PUBLISHABLE_KEY` للإنتاج والتطوير والمعاينات. رابطه `https://nicksd-anmessa.vercel.app`؛ لم يُنشر الفرع الحالي عليه بعد.
 
-The manual workflow in `.github/workflows/firebase-deploy.yml` is deliberately restricted to the `main` branch and has no automatic push trigger. After the workflow PR is merged:
+إنشاء أول ملف مستخدم يتم عند تسجيل الدخول بـGoogle. يمنح RPC المالك الدور الثابت للحساب Google الموثق المحدد في سياسة التطبيق. عمليات الكتابة الحساسة والصلاحيات الإدارية تتحقق من الدور مجددًا داخل Postgres.
 
-1. In GitHub repository **Settings → Secrets and variables → Actions**, add a repository secret named `FIREBASE_SERVICE_ACCOUNT`. Its value must be the JSON key for a dedicated Google Cloud service account authorized to deploy Firebase resources to `animesta-60ab4`. Never commit this key or paste it into chat. Grant only the deployment permissions required by Firebase Functions, Firestore rules/indexes, and Storage rules.
-2. In GitHub **Actions**, choose **Deploy Firebase backend → Run workflow** on `main` and confirm the production checkbox. The workflow verifies the checked-in project IDs, runs the Functions checks/tests, confirms the service account can access the expected Firebase project, then deploys and lists the Functions.
-3. This workflow deploys Firebase backend resources only; it does not publish the static site to Netlify. A successful run is required before describing Firebase as deployed.
+## الوسائط والإشعارات
 
-The owner bootstrap has not been run or verified against the live Firebase project. Never paste service-account JSON or Admin SDK credentials into the client or this repository.
+يُنشئ المخطط مخزن Supabase Storage خاصًا باسم `anmessa-files`. تُرفع صور الملف الشخصي والإدارة إلى مسارات مقيدة، وتُعرض بروابط موقعة. الإشعارات الإدارية تُحفظ في قاعدة البيانات وتُبث عبر Supabase Realtime؛ هذا ليس إرسال Web Push إلى جهاز مغلق.
 
-The owner bootstrap has not been run or verified against the live Firebase project. Never paste service-account JSON or Admin SDK credentials into the client or this repository.
+## البيانات والنشر
 
-## App hosting
-
-Netlify uses `netlify.toml`, `npm run build`, and `dist`. Configure the Netlify site to deploy this branch or repository and set the VAPID build variable above. The desired public URL is `https://anmessa.netlify.app/`; the repository change alone does not publish to Netlify. Confirm the deployed URL and add its hostname to Firebase Authentication Authorized domains after deployment.
-
-Vercel configuration is retained for existing previews. No Supabase dependency or connection is used.
+لم تُنقل بيانات Firebase أو بيانات من مشاريع Supabase السابقة إلى المشروع الجديد، وفق قرار النطاق؛ وحُذفت مشروعات Supabase السابقة بعد إنشاء المشروع الجديد. تبقى تفضيلات التطبيق المحلية في تخزين المتصفح على الجهاز الحالي فقط؛ لا تُرفع تلقائيًا إلى Supabase. تغييرات المستودع لا تنشر الموقع بنفسها. إعداد Netlify موجود في `netlify.toml`، وتُضبط متغيرات البناء والنشر في لوحة الاستضافة.

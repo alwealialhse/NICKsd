@@ -1,11 +1,4 @@
-import {
-  collection,
-  getDocs,
-  limit,
-  query
-} from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, callFirebaseFunction, db, storage } from './firebase.js';
+import { auth, callBackend, getSignedMediaUrl, supabase } from './supabase.js';
 
 const CONTENT_TABS = [
   { id: 'anime', label: 'الأنمي' },
@@ -48,10 +41,10 @@ export function adminPageMarkup(role, initialTab = '') {
   ui.tab = activeTab;
   if (!tabs.length) return `<div class="admin-page"><section class="admin-denied"><h1>لوحة الإدارة</h1><p>لا تملك رتبة إدارية للوصول إلى هذه الصفحة.</p><button data-action="profile-back">رجوع</button></section></div>`;
   return `<div class="admin-page" id="admin-root" data-role="${esc(role)}">
-    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANMESSA · FIREBASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
+    <header class="admin-header"><button type="button" class="admin-back" data-action="profile-back" aria-label="رجوع">‹</button><div><small>ANMESSA · SUPABASE</small><h1>لوحة الإدارة</h1><p>الدور الحالي: <strong>${esc(roleLabel(role))}</strong></p></div><button type="button" class="admin-refresh" data-admin-action="refresh" aria-label="تحديث">↻</button></header>
     <nav class="admin-tabs" aria-label="أقسام لوحة الإدارة">${tabs.map(tab => `<button type="button" class="admin-tab ${tab.id === activeTab ? 'active' : ''}" data-admin-tab="${tab.id}" aria-current="${tab.id === activeTab ? 'page' : 'false'}">${tab.label}</button>`).join('')}</nav>
     <div class="admin-feedback" id="admin-feedback" role="status" aria-live="polite"></div>
-    <main class="admin-pane" id="admin-pane" aria-live="polite"><div class="admin-loading">جار تحميل لوحة Firebase…</div></main>
+    <main class="admin-pane" id="admin-pane" aria-live="polite"><div class="admin-loading">جار تحميل لوحة Supabase…</div></main>
   </div>`;
 }
 function roleLabel(role) {
@@ -92,14 +85,18 @@ export async function mountAdminPanel(role, initialTab = '') {
 }
 
 async function readCollection(name) {
-  const result = await getDocs(query(collection(db, name), limit(100)));
-  return result.docs.map(snapshot => ({ id: snapshot.id, ...snapshot.data() }));
+  const result = await callBackend('adminReadCollection', { collection: name, limit: 100 });
+  if (!Array.isArray(result)) throw new Error('استجابة بيانات لوحة الإدارة غير صالحة.');
+  return Promise.all(result.map(async record => ({
+    ...record,
+    ...(record.imageUrl ? { imageUrl: await getSignedMediaUrl(record.imageUrl).catch(() => record.imageUrl) } : {})
+  })));
 }
 
 function renderOverview(data) {
   const labels = { users: 'المستخدمون', posts: 'المنشورات', comments: 'التعليقات', reports: 'البلاغات', anime: 'الأنمي', manga: 'المانجا', seasons: 'المواسم', news: 'الأخبار والمقالات', events: 'الفعاليات', groups: 'المجموعات', characters: 'الشخصيات', companies: 'الشركات', people: 'الأشخاص', quotes: 'الاقتباسات', promotions: 'العروض', home_banners: 'واجهة الرئيسية', stories: 'القصص', staff: 'طاقم العمل', support_faqs: 'الأسئلة الشائعة', store_items: 'متجر العناصر' };
   const cards = Object.entries(data.counts || {}).map(([key, value]) => `<article class="admin-stat"><span>${esc(labels[key] || key)}</span><strong>${Number(value) || 0}</strong></article>`).join('');
-  return `<section class="admin-overview"><div class="admin-intro"><span class="admin-shield">✓</span><div><strong>لوحة آمنة بصلاحيات Firebase</strong><small>كل التغييرات الحساسة تمر عبر Cloud Functions وتُسجّل.</small></div></div><div class="admin-stats-grid">${cards || '<p>لا توجد بيانات إحصائية بعد.</p>'}</div><p class="admin-note">الإحصاءات محسوبة من Cloud Firestore، وقد تظهر أصفارًا قبل نقل المحتوى إلى قاعدة البيانات.</p></section>`;
+  return `<section class="admin-overview"><div class="admin-intro"><span class="admin-shield">✓</span><div><strong>لوحة آمنة بصلاحيات Supabase</strong><small>كل التغييرات الحساسة تمر عبر database RPCs وتُسجّل.</small></div></div><div class="admin-stats-grid">${cards || '<p>لا توجد بيانات إحصائية بعد.</p>'}</div><p class="admin-note">الإحصاءات محسوبة من قاعدة بيانات Supabase الجديدة؛ قد تكون الأعداد صفرًا ما دام المحتوى لم يُضف إليها.</p></section>`;
 }
 
 function renderUserRows(users, rolePicker = false) {
@@ -116,7 +113,7 @@ function renderUserRows(users, rolePicker = false) {
 }
 
 function renderRolePanel(users, canLoadMore = false) {
-  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>منح الصلاحيات</h2><p>اختر مستخدمًا من القائمة ثم حدّد رتبته. حساب المالك الثابت ${esc('alwealialhse@gmail.com')} محمي ولا يمكن تغييره أو تعطيله.</p></div></div><form class="admin-form admin-role-form" data-admin-form="set-role"><label>UID المستخدم<input name="uid" maxlength="128" autocomplete="off" required placeholder="Firebase UID"></label><label>الرتبة المطلوبة<select name="role"><option value="guest">زائر</option><option value="member">عضو</option><option value="moderator">مشرف</option>${ui.role === 'owner' ? '<option value="admin">مدير</option>' : ''}</select></label><button class="admin-primary" type="submit">تحديث الصلاحية</button></form>${ui.role === 'owner' ? '<p class="admin-note">المالك الكامل ثابت على البريد المعتمد؛ امنح المديرين أو المشرفين صلاحياتهم من القائمة أدناه.</p>' : ''}<h3 class="admin-list-title">المستخدمون والرتب</h3>${renderUserRows(users, true)}${canLoadMore ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : ''}</section>`;
+  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>منح الصلاحيات</h2><p>اختر مستخدمًا من القائمة ثم حدّد رتبته. حساب المالك الثابت ${esc('alwealialhse@gmail.com')} محمي ولا يمكن تغييره أو تعطيله.</p></div></div><form class="admin-form admin-role-form" data-admin-form="set-role"><label>UID المستخدم<input name="uid" maxlength="128" autocomplete="off" required placeholder="Supabase UID"></label><label>الرتبة المطلوبة<select name="role"><option value="guest">زائر</option><option value="member">عضو</option><option value="moderator">مشرف</option>${ui.role === 'owner' ? '<option value="admin">مدير</option>' : ''}</select></label><button class="admin-primary" type="submit">تحديث الصلاحية</button></form>${ui.role === 'owner' ? '<p class="admin-note">المالك الكامل ثابت على البريد المعتمد؛ امنح المديرين أو المشرفين صلاحياتهم من القائمة أدناه.</p>' : ''}<h3 class="admin-list-title">المستخدمون والرتب</h3>${renderUserRows(users, true)}${canLoadMore ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : ''}</section>`;
 }
 function safeDate(value) {
   if (!value) return '—';
@@ -172,7 +169,7 @@ function renderContentForm(section, editing = null) {
   } else if (section === 'characters') {
     fields = `${description}${input('animeTitle','العمل المرتبط',record.animeTitle)}${input('role','الدور أو الصفة',record.role)}${input('voiceActor','مؤدي الصوت',record.voiceActor)}`;
   } else if (section === 'companies') {
-    fields = `${description}${input('country','الدولة',record.country)}${input('website','الموقع الرسمي',record.website,'url')}`;
+    fields = `${description}${input('country','الدولة',record.country)}${input('website','الموقع الرسمي',record.website,'url')}${input('contact','بيانات التواصل',record.contact)}`;
   } else if (section === 'people') {
     fields = `${textArea('bio','نبذة',record.bio || record.description,4000)}${input('handle','الحساب أو الاسم المختصر',record.handle)}${input('category','التصنيف',record.category)}`;
   } else if (section === 'quotes') {
@@ -189,7 +186,7 @@ function renderContentForm(section, editing = null) {
     fields = `${description}<div class="admin-form-row">${input('cost','التكلفة بالعملات',record.cost,'number','min="0" max="1000000"')}${input('icon','اسم الأيقونة',record.icon)}</div>`;
   }
   const statusOptions = ['draft','published','archived'].map(status => `<option value="${status}" ${record.status === status || (!record.status && status === 'published') ? 'selected' : ''}>${status === 'draft' ? 'مسودة' : status === 'archived' ? 'مؤرشف' : 'منشور'}</option>`).join('');
-  return `<section class="admin-content-manager"><div class="admin-section-heading"><div><h2>${record.id ? 'تعديل عنصر' : `إضافة إلى ${esc(section)}`}</h2><p>تُرفع الصور إلى Firebase Storage، وتُحفظ البيانات المنشورة في Firestore وتظهر في القسم المقابل.</p></div></div><form class="admin-form admin-content-form" data-admin-form="catalog" data-collection="${esc(section)}"><label>المعرّف (اختياري)<input name="id" maxlength="150" value="${esc(record.id || '')}" placeholder="يُنشأ تلقائيًا عند تركه فارغًا"></label><label>العنوان / السؤال<input name="title" maxlength="160" value="${esc(record.title || '')}" required></label>${fields}<label>الحالة<select name="status">${statusOptions}</select></label><label>صورة الغلاف<input name="media" type="file" accept="image/*"><small>اختياري — الحد الأقصى 10 ميغابايت.</small></label>${record.imageUrl ? `<p class="admin-media-current">الوسيط الحالي: <a href="${esc(record.imageUrl)}" target="_blank" rel="noopener">معاينة</a></p>` : ''}<button class="admin-primary" type="submit">${record.id ? 'حفظ التغييرات' : 'إضافة عنصر'}</button></form></section>`;
+  return `<section class="admin-content-manager"><div class="admin-section-heading"><div><h2>${record.id ? 'تعديل عنصر' : `إضافة إلى ${esc(section)}`}</h2><p>تُرفع الصور إلى Supabase Storage، وتُحفظ البيانات المنشورة في Postgres وتظهر في القسم المقابل.</p></div></div><form class="admin-form admin-content-form" data-admin-form="catalog" data-collection="${esc(section)}"><label>المعرّف (اختياري)<input name="id" maxlength="150" value="${esc(record.id || '')}" placeholder="يُنشأ تلقائيًا عند تركه فارغًا"></label><label>العنوان / السؤال<input name="title" maxlength="160" value="${esc(record.title || '')}" required></label>${fields}<label>الحالة<select name="status">${statusOptions}</select></label><label>صورة الغلاف<input name="media" type="file" accept="image/*"><small>اختياري — الحد الأقصى 10 ميغابايت.</small></label>${record.imageUrl ? `<p class="admin-media-current">الوسيط الحالي: <a href="${esc(record.imageUrl)}" target="_blank" rel="noopener">معاينة</a></p>` : ''}<button class="admin-primary" type="submit">${record.id ? 'حفظ التغييرات' : 'إضافة عنصر'}</button></form></section>`;
 }
 
 function renderSettings(config = {}) {
@@ -198,7 +195,7 @@ function renderSettings(config = {}) {
   return `<section class="admin-section"><div class="admin-section-heading"><div><h2>واجهة التطبيق</h2><p>مالك المشروع فقط. يظهر الإعلان المنشور أعلى الصفحة الرئيسية، وتبقى روابطه مقيدة بـHTTPS.</p></div></div><form class="admin-form" data-admin-form="app-config"><label>الإعلان العام<textarea name="announcement" maxlength="500" placeholder="اتركه فارغًا لإخفاء الإعلان">${esc(announcement)}</textarea></label><label>رابط الإعلان (اختياري)<input name="announcementUrl" type="url" maxlength="2048" value="${esc(announcementUrl)}" placeholder="https://…"></label><button class="admin-primary" type="submit">حفظ إعدادات الواجهة</button></form><p class="admin-note">لا يحذف الحفظ أي إعدادات أخرى. لإدارة صفحات المحتوى، استخدم تبويبات المحتوى في لوحة الإدارة.</p></section><section class="admin-section"><div class="admin-section-heading"><div><h2>إعداد متقدم</h2><p>اكتب مفتاحًا وقيمة JSON لتخزين إعداد إضافي؛ لا تحفظ أسرارًا أو بيانات اعتماد.</p></div></div><form class="admin-form" data-admin-form="setting"><label>مفتاح الإعداد<input name="key" maxlength="100" required placeholder="مثال: featureFlag"></label><label>القيمة بصيغة JSON<textarea name="value" maxlength="20000" required placeholder="مثال: true أو {\"enabled\":true}"></textarea></label><button class="admin-primary" type="submit">حفظ الإعداد</button></form></section>`;
 }
 function renderNotificationForm() {
-  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>إعلان عبر Firebase Cloud Messaging</h2><p>يُرسل فقط إلى الأجهزة التي وافقت على الإشعارات.</p></div></div><form class="admin-form" data-admin-form="notification"><label>العنوان<input name="title" maxlength="120" required></label><label>النص<textarea name="body" maxlength="1500" required></textarea></label><label>الجمهور<select name="audience"><option value="all">الجميع</option><option value="members">الأعضاء</option><option value="moderators">المشرفون</option><option value="admins">المديرون والمالك</option></select></label><button class="admin-primary" type="submit">إرسال الإشعار</button></form></section>`;
+  return `<section class="admin-section"><div class="admin-section-heading"><div><h2>إشعار داخل التطبيق</h2><p>يُحفظ في صندوق الإشعارات ويرسل تحديثًا فوريًا للمستخدمين المتصلين.</p></div></div><form class="admin-form" data-admin-form="notification"><label>العنوان<input name="title" maxlength="120" required></label><label>النص<textarea name="body" maxlength="1500" required></textarea></label><label>الجمهور<select name="audience"><option value="all">الجميع</option><option value="members">الأعضاء</option><option value="moderators">المشرفون</option><option value="admins">المديرون والمالك</option></select></label><button class="admin-primary" type="submit">إرسال الإشعار</button></form></section>`;
 }
 
 async function loadSection(options = {}) {
@@ -214,14 +211,14 @@ async function loadSection(options = {}) {
   pane.innerHTML = '<div class="admin-loading">جار جلب البيانات الآمنة…</div>';
   try {
     if (section === 'overview') {
-      const summary = await callFirebaseFunction('getAdminOverview');
+      const summary = await callBackend('getAdminOverview');
       if(!isCurrent())return;
       pane.innerHTML = renderOverview(summary) + (['admin','owner'].includes(ui.role) ? renderNotificationForm() : '');
     } else if (section === 'users' || section === 'roles') {
       const appendUsers = Boolean(options.appendUsers && ui.userPageToken);
       const pageToken = appendUsers ? ui.userPageToken : undefined;
       if (!appendUsers) ui.userRows = [];
-      const result = await callFirebaseFunction('listAdminUsers', { search, pageSize: 100, ...(pageToken ? { pageToken } : {}) });
+      const result = await callBackend('listAdminUsers', { search, pageSize: 100, ...(pageToken ? { pageToken } : {}) });
       if(!isCurrent())return;
       ui.userRows = appendUsers ? [...ui.userRows, ...result.users] : result.users;
       ui.userPageToken = result.nextPageToken || null;
@@ -235,7 +232,7 @@ async function loadSection(options = {}) {
     } else if (section === 'logs') {
       const records = await readCollection('admin_logs');
       if(!isCurrent())return;
-      pane.innerHTML = `<section class="admin-section"><div class="admin-section-heading"><div><h2>سجل العمليات الإدارية</h2><p>يُكتب السجل من Cloud Functions فقط.</p></div></div>${renderRecords('admin_logs', records)}</section>`;
+      pane.innerHTML = `<section class="admin-section"><div class="admin-section-heading"><div><h2>سجل العمليات الإدارية</h2><p>يُكتب السجل من database RPCs فقط.</p></div></div>${renderRecords('admin_logs', records)}</section>`;
     } else if (section === 'reports') {
       const records = await readCollection('reports');
       if(!isCurrent())return;
@@ -250,12 +247,12 @@ async function loadSection(options = {}) {
       const records = await readCollection(section);
       if(!isCurrent())return;
       const filtered = filterRecords(records, search);
-      pane.innerHTML = `${renderContentForm(section)}<section class="admin-section"><div class="admin-section-heading"><div><h2>المحتوى المسجل</h2><p>تُحفظ التغييرات في Firebase Firestore.</p></div><label class="admin-search"><span>بحث</span><input type="search" data-admin-search value="${esc(search)}" aria-label="بحث في المحتوى"></label></div>${renderRecords(section, filtered)}</section>`;
+      pane.innerHTML = `${renderContentForm(section)}<section class="admin-section"><div class="admin-section-heading"><div><h2>المحتوى المسجل</h2><p>تُحفظ التغييرات في Supabase Postgres.</p></div><label class="admin-search"><span>بحث</span><input type="search" data-admin-search value="${esc(search)}" aria-label="بحث في المحتوى"></label></div>${renderRecords(section, filtered)}</section>`;
     } else {
       pane.innerHTML = '<div class="admin-empty">القسم المطلوب غير متاح لهذه الرتبة.</div>';
     }
   } catch (error) {
-    if(isCurrent())pane.innerHTML = `<section class="admin-error"><strong>تعذر تحميل بيانات لوحة الإدارة</strong><p>${esc(error.message || 'تحقق من نشر Cloud Functions وقواعد Firestore.')}</p><small>لا تستخدم الواجهة وحدها لمنح الصلاحيات؛ كل العمليات الحساسة محمية في الخادم.</small></section>`;
+    if(isCurrent())pane.innerHTML = `<section class="admin-error"><strong>تعذر تحميل بيانات لوحة الإدارة</strong><p>${esc(error.message || 'تحقق من نشر database RPCs وقواعد Postgres.')}</p><small>لا تستخدم الواجهة وحدها لمنح الصلاحيات؛ كل العمليات الحساسة محمية في الخادم.</small></section>`;
   } finally {
     if(ui.requestId===requestId) {
       ui.loading=false;
@@ -317,7 +314,7 @@ async function handleAdminClick(button) {
     const disabled = button.dataset.disabled === 'true';
     if (!window.confirm(disabled ? 'تفعيل هذا الحساب؟' : 'إيقاف الحساب مؤقتًا؟ لن تُحذف بياناته.')) return;
     try {
-      await callFirebaseFunction('setUserDisabled', { uid: button.dataset.uid, disabled });
+      await callBackend('setUserDisabled', { uid: button.dataset.uid, disabled });
       setFeedback(disabled ? 'تم تفعيل الحساب.' : 'تم إيقاف الحساب مع الاحتفاظ ببياناته.');
       await loadSection();
     } catch (error) { setFeedback(error.message || 'تعذر تحديث الحساب.', true); }
@@ -325,16 +322,16 @@ async function handleAdminClick(button) {
     const status = button.dataset.status;
     const resolution = window.prompt('اكتب ملاحظة مختصرة في سجل البلاغ (اختياري):') || '';
     try {
-      await callFirebaseFunction('resolveReport', { id: button.dataset.id, status, resolution });
+      await callBackend('resolveReport', { id: button.dataset.id, status, resolution });
       setFeedback('تم حفظ نتيجة مراجعة البلاغ.');
       await loadSection();
     } catch (error) { setFeedback(error.message || 'تعذر تحديث البلاغ.', true); }
   } else if (action === 'moderate-content') {
     const nextAction = button.dataset.moderation;
-    const promptText = nextAction === 'hide' ? 'إخفاء هذا المحتوى عن العرض العام؟' : nextAction === 'archive' ? 'أرشفة هذا المحتوى؟ سيبقى محفوظًا في Firestore.' : 'إعادة إظهار هذا المحتوى؟';
+    const promptText = nextAction === 'hide' ? 'إخفاء هذا المحتوى عن العرض العام؟' : nextAction === 'archive' ? 'أرشفة هذا المحتوى؟ سيبقى محفوظًا في Postgres.' : 'إعادة إظهار هذا المحتوى؟';
     if (!window.confirm(promptText)) return;
     try {
-      await callFirebaseFunction('moderateContent', { collection: button.dataset.collection, id: button.dataset.id, action: nextAction });
+      await callBackend('moderateContent', { collection: button.dataset.collection, id: button.dataset.id, action: nextAction });
       setFeedback('تم تطبيق الإجراء وتسجيله.');
       await loadSection();
     } catch (error) { setFeedback(error.message || 'تعذر تعديل المحتوى.', true); }
@@ -374,13 +371,13 @@ async function handleAdminSubmit(form) {
   if (submitButton) { submitButton.disabled = true; submitButton.setAttribute('aria-busy', 'true'); }
   try {
     if (action === 'set-role') {
-      await callFirebaseFunction('setUserRole', { uid: String(data.get('uid') || '').trim(), role: data.get('role') });
+      await callBackend('setUserRole', { uid: String(data.get('uid') || '').trim(), role: data.get('role') });
       setFeedback('تم تحديث الرتبة؛ سيُحدّث المستخدم رمز الدخول عند تسجيله أو تحديث الجلسة.');
       await loadSection();
     } else if (action === 'transfer-owner') {
       const uid = String(data.get('uid') || '').trim();
       if (!window.confirm('نقل ملكية المشروع نهائيًا إلى UID المحدد؟ ستصبح رتبتك مديرًا.')) return;
-      await callFirebaseFunction('transferProjectOwner', { uid });
+      await callBackend('transferProjectOwner', { uid });
       setFeedback('تم نقل الملكية؛ ستُحدّث الجلسة الآن.');
       await auth.currentUser?.getIdToken(true);
       window.location.reload();
@@ -411,18 +408,24 @@ async function handleAdminSubmit(form) {
         if (file.size > 10 * 1024 * 1024) throw new Error('حجم الصورة يتجاوز 10 ميغابايت.');
         if (!file.type.startsWith('image/')) throw new Error('اختر صورة صالحة.');
         const recordId = id || crypto.randomUUID();
-        const fileName = String(file.name || 'media').replace(/[^\p{L}\p{N}_.-]/gu, '_').slice(-120);
-        const uploadRef = ref(storage, `admin-assets/${collectionName}/${recordId}/${Date.now()}-${fileName}`);
-        const uploaded = await uploadBytes(uploadRef, file, { contentType: file.type });
-        itemData.imageUrl = await getDownloadURL(uploaded.ref);
+        if (!/^[A-Za-z0-9_-]{1,150}$/.test(recordId)) throw new Error('معرّف العنصر غير صالح قبل رفع الصورة.');
+        const fileName = String(file.name || 'media').replace(/[^A-Za-z0-9_.-]/g, '_').slice(-120) || 'media';
+        const path = `admin-assets/${collectionName}/${recordId}/${crypto.randomUUID()}-${fileName}`;
+        const { data: uploaded, error: uploadError } = await supabase.storage.from('anmessa-files').upload(path, file, {
+          contentType: file.type,
+          cacheControl: '3600',
+          upsert: false
+        });
+        if (uploadError) throw uploadError;
+        itemData.imageUrl = `supabase-storage://anmessa-files/${uploaded.path}`;
         if (!id) itemData.__createdId = recordId;
       }
-      const result = await callFirebaseFunction('upsertCatalogItem', { collection: collectionName, id: id || itemData.__createdId || undefined, data: Object.fromEntries(Object.entries(itemData).filter(([key]) => key !== '__createdId')) });
+      const result = await callBackend('upsertCatalogItem', { collection: collectionName, id: id || itemData.__createdId || undefined, data: Object.fromEntries(Object.entries(itemData).filter(([key]) => key !== '__createdId')) });
       form.reset();
-      setFeedback(result.created ? 'تمت إضافة العنصر إلى Firestore.' : 'تم حفظ التعديلات.');
+      setFeedback(result.created ? 'تمت إضافة العنصر إلى Postgres.' : 'تم حفظ التعديلات.');
       await loadSection();
     } else if (action === 'app-config') {
-      await callFirebaseFunction('updateSystemSetting', {
+      await callBackend('updateSystemSetting', {
         key: 'app_config',
         value: {
           announcement: String(data.get('announcement') || '').trim(),
@@ -435,18 +438,18 @@ async function handleAdminSubmit(form) {
       let value;
       try { value = JSON.parse(String(data.get('value') || '')); }
       catch { throw new Error('القيمة ليست بصيغة JSON صحيحة.'); }
-      await callFirebaseFunction('updateSystemSetting', { key: String(data.get('key') || '').trim(), value });
+      await callBackend('updateSystemSetting', { key: String(data.get('key') || '').trim(), value });
       form.reset();
       setFeedback('تم حفظ الإعداد وتسجيل العملية.');
       await loadSection();
     } else if (action === 'notification') {
-      const result = await callFirebaseFunction('sendAdminNotification', {
+      const result = await callBackend('sendAdminNotification', {
         title: String(data.get('title') || '').trim(),
         body: String(data.get('body') || '').trim(),
         audience: data.get('audience') || 'all'
       });
       form.reset();
-      setFeedback(`أُرسل الإشعار إلى ${result.sent} جهاز من أصل ${result.attempted}.`);
+      setFeedback(`نُشر الإشعار إلى ${result.sent} حساب.`);
     }
   } catch (error) {
     setFeedback(error.message || 'تعذر تنفيذ العملية.', true);

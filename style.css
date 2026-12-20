@@ -1245,7 +1245,7 @@ img { display: block; max-width: 100%; }
   .staff-card > button { grid-column:2; justify-self:start; }
 }
 
-/* Firebase-backed administration console */
+/* Supabase-backed administration console */
 .screen.page-admin { padding: 0; background: radial-gradient(ellipse at 90% 0%, rgba(8,168,225,.11), transparent 42%), var(--bg); }
 .admin-page { min-height: 100%; direction: rtl; color: var(--text); padding: 0 0 max(18px, env(safe-area-inset-bottom)); }
 .admin-header { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 13px; min-height: 94px; padding: max(14px, env(safe-area-inset-top)) 18px 13px; background: rgba(11,11,12,.94); border-bottom: 1px solid var(--line); backdrop-filter: blur(16px); }
