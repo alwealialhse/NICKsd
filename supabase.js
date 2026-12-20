@@ -128,6 +128,7 @@ export async function callBackend(name, payload = {}) {
   let args = {};
   switch (String(name)) {
     case 'ensureUserProfile': rpcName = 'app_bootstrap_profile'; break;
+    case 'updateUsername': rpcName = 'app_update_username'; args = { p_handle: String(data.handle || '') }; break;
     case 'claimProjectOwner': rpcName = 'app_claim_project_owner'; break;
     case 'getWallet': rpcName = 'app_get_wallet'; break;
     case 'purchaseStoreItem': rpcName = 'app_purchase_store_item'; args = { p_item_id: String(data.itemId || '') }; break;

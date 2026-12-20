@@ -21,7 +21,7 @@ async function readProfileRows(ids) {
   if (!uniqueIds.length) return new Map();
   ensureSupabaseConfigured();
   const { data, error } = await supabase.from('public_profiles')
-    .select('id,display_name,photo_url,bio,visibility,cover_url,created_at,updated_at,location,avatar_effect,cover_effect')
+    .select('id,display_name,photo_url,bio,visibility,cover_url,created_at,updated_at,location,avatar_effect,cover_effect,handle')
     .in('id', uniqueIds).limit(Math.min(500, uniqueIds.length));
   if (error) throw error;
   return new Map((data || []).map(profile => [profile.id, profile]));
@@ -38,6 +38,7 @@ async function resolveProfile(profile) {
     visibility: profile.visibility || 'public',
     coverURL: await getSignedMediaUrl(profile.cover_url || ''),
     location: String(profile.location || ''),
+    handle: String(profile.handle || '').replace(/^@+/, '').toLowerCase(),
     avatarEffect: profile.avatar_effect === 'animated' ? 'animated' : 'default',
     coverEffect: profile.cover_effect === 'animated' ? 'animated' : 'default',
     createdAt: profile.created_at || '',
@@ -72,7 +73,7 @@ function mapPostRow(row, profile = {}) {
     createdAt: row.created_at || '',
     updatedAt: row.updated_at || '',
     name: profile.visibility === 'private' ? 'عضو انميسا' : (profile.display_name || 'عضو انميسا'),
-    handle: '',
+    handle: profile.visibility === 'private' || !profile.handle ? '' : `@${String(profile.handle).replace(/^@+/, '').toLowerCase()}`,
     avatar: profile.visibility === 'private' ? '' : (profile.photo_url || ''),
     likes: Math.max(0, Number(row.like_count) || 0),
     comments: Math.max(0, Number(row.comment_count) || 0),
@@ -206,19 +207,27 @@ function normalizeDirectoryText(value) {
 }
 
 let publicProfilesCachePromise = null;
+export function clearPublicProfilesCache() {
+  publicProfilesCachePromise = null;
+}
 export async function searchPublicProfiles(term = '') {
-  const search = normalizeDirectoryText(String(term || '').replace(/^@/, ''));
+  const rawSearch = String(term || '').trim().replace(/^@+/, '').toLowerCase();
+  const search = normalizeDirectoryText(rawSearch);
   if (!publicProfilesCachePromise) {
     ensureSupabaseConfigured();
     publicProfilesCachePromise = supabase.from('public_profiles')
-      .select('id,display_name,photo_url,visibility').eq('visibility', 'public').limit(150)
+      .select('id,display_name,photo_url,visibility,handle').eq('visibility', 'public').limit(150)
       .then(async ({ data, error }) => {
         if (error) throw error;
-        const rows = await Promise.all((data || []).map(async profile => ({
-          uid: profile.id,
-          name: String(profile.display_name || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا',
-          avatar: await getSignedMediaUrl(profile.photo_url || '')
-        })));
+        const rows = await Promise.all((data || []).map(async profile => {
+          const handle = String(profile.handle || '').replace(/^@+/, '').toLowerCase();
+          return {
+            uid: profile.id,
+            name: String(profile.display_name || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'عضو انميسا',
+            handle: handle ? `@${handle}` : '',
+            avatar: await getSignedMediaUrl(profile.photo_url || '')
+          };
+        }));
         return rows;
       }).catch(error => {
         publicProfilesCachePromise = null;
@@ -227,11 +236,17 @@ export async function searchPublicProfiles(term = '') {
   }
   const profiles = await publicProfilesCachePromise;
   return profiles
-    .filter(profile => !search || normalizeDirectoryText(profile.name).includes(search))
+    .filter(profile => !search
+      || normalizeDirectoryText(profile.name).includes(search)
+      || String(profile.handle || '').replace(/^@+/, '').toLowerCase().includes(rawSearch))
     .sort((first, second) => {
       const firstName = normalizeDirectoryText(first.name);
       const secondName = normalizeDirectoryText(second.name);
-      return Number(!firstName.startsWith(search)) - Number(!secondName.startsWith(search))
+      const firstHandle = String(first.handle || '').replace(/^@+/, '').toLowerCase();
+      const secondHandle = String(second.handle || '').replace(/^@+/, '').toLowerCase();
+      const firstMatchesStart = firstName.startsWith(search) || Boolean(rawSearch && firstHandle.startsWith(rawSearch));
+      const secondMatchesStart = secondName.startsWith(search) || Boolean(rawSearch && secondHandle.startsWith(rawSearch));
+      return Number(!firstMatchesStart) - Number(!secondMatchesStart)
         || first.name.localeCompare(second.name, 'ar');
     })
     .slice(0, 8);
@@ -321,6 +336,7 @@ export async function loadPublicProfile(uid) {
   return {
     uid: profileId,
     name: profile.displayName || 'عضو انميسا',
+    handle: profile.handle ? `@${profile.handle}` : '',
     avatar: profile.photoURL || '',
     cover: profile.coverURL || '',
     bio: profile.bio || '',

@@ -19,6 +19,7 @@ import { adminPageMarkup, mountAdminPanel } from './admin.js';
 import {
   archiveChat,
   clearChatHistory,
+  clearPublicProfilesCache,
   createCommunityPost,
   createPaidGroup,
   createPostComment,
@@ -114,12 +115,16 @@ const state = {
   profileBio: '',
   profileLocation: '',
   profileBirthDate: '',
+  profileHandle: '',
+  profileUsernameBusy: false,
   profileAvatar: '',
   profileCover: '',
   profileAvatarEffect: 'default',
   profileCoverEffect: 'default',
   profileEditDraft: null,
   profileAvatarDraft: null,
+  profileAvatarCropDraft: null,
+  profileAvatarCropDrag: null,
   profileEffectBusy: false,
   followCounts: {},
   followCountsRequests: {},
@@ -404,6 +409,8 @@ function resetUserData() {
   state.profileBio = '';
   state.profileLocation = '';
   state.profileBirthDate = '';
+  state.profileHandle = '';
+  state.profileUsernameBusy = false;
   state.profileAvatar = '';
   state.profileCover = '';
   state.profileAvatarEffect = 'default';
@@ -556,10 +563,19 @@ const PROFILE_COVER_MAX_BYTES = 10 * 1024 * 1024;
 const PROFILE_AVATAR_MAX_BYTES = 10 * 1024 * 1024;
 const PROFILE_AVATAR_MOTION_ITEM = 'profile-avatar-motion';
 const PROFILE_COVER_MOTION_ITEM = 'profile-cover-motion';
-function disposeProfileAvatarDraft() {
-  const objectUrl = state.profileAvatarDraft?.objectUrl || '';
+function revokeProfileDraftUrl(draft) {
+  const objectUrl = String(draft?.objectUrl || '');
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+}
+function disposeProfileAvatarCropDraft() {
+  revokeProfileDraftUrl(state.profileAvatarCropDraft);
+  state.profileAvatarCropDraft = null;
+  state.profileAvatarCropDrag = null;
+}
+function disposeProfileAvatarDraft() {
+  revokeProfileDraftUrl(state.profileAvatarDraft);
   state.profileAvatarDraft = null;
+  disposeProfileAvatarCropDraft();
 }
 function disposeProfileCoverDraft() {
   const objectUrl = state.profileCoverDraft?.objectUrl || '';
@@ -579,6 +595,11 @@ function beginEditProfile() {
   state.profileAvatarDraft = {
     file: null,
     objectUrl: currentAccountAvatar(),
+    image: null,
+    imagePromise: null,
+    zoom: 1,
+    x: 0.5,
+    y: 0.5,
     clear: false,
     effect: state.profileAvatarEffect === 'animated' ? 'animated' : 'default'
   };
@@ -612,6 +633,48 @@ function profileCoverImageMetrics() {
     overflowX: Math.max(0, imageWidth - width),
     overflowY: Math.max(0, imageHeight - height)
   };
+}
+function profileAvatarCropImageMetrics(draft = state.profileAvatarCropDraft) {
+  const editor = document.getElementById('profile-avatar-crop-preview');
+  if (!editor || !draft?.image?.naturalWidth || !draft?.image?.naturalHeight) return null;
+  const width = editor.clientWidth;
+  const height = editor.clientHeight;
+  if (!width || !height) return null;
+  const zoom = Math.min(3, Math.max(1, Number(draft.zoom) || 1));
+  const scale = Math.max(width / draft.image.naturalWidth, height / draft.image.naturalHeight) * zoom;
+  const imageWidth = draft.image.naturalWidth * scale;
+  const imageHeight = draft.image.naturalHeight * scale;
+  return {
+    width,
+    height,
+    imageWidth,
+    imageHeight,
+    overflowX: Math.max(0, imageWidth - width),
+    overflowY: Math.max(0, imageHeight - height)
+  };
+}
+function profileAvatarImageStyle(draft, size) {
+  if (!draft?.file || !draft.image?.naturalWidth || !draft.image?.naturalHeight) return '';
+  const viewSize = Math.max(1, Number(size) || 1);
+  const zoom = Math.min(3, Math.max(1, Number(draft.zoom) || 1));
+  const scale = Math.max(viewSize / draft.image.naturalWidth, viewSize / draft.image.naturalHeight) * zoom;
+  const imageWidth = draft.image.naturalWidth * scale;
+  const imageHeight = draft.image.naturalHeight * scale;
+  const overflowX = Math.max(0, imageWidth - viewSize);
+  const overflowY = Math.max(0, imageHeight - viewSize);
+  const x = Math.min(1, Math.max(0, Number.isFinite(Number(draft.x)) ? Number(draft.x) : 0.5));
+  const y = Math.min(1, Math.max(0, Number.isFinite(Number(draft.y)) ? Number(draft.y) : 0.5));
+  return `style="width:${(imageWidth / viewSize) * 100}%;height:${(imageHeight / viewSize) * 100}%;left:${(-overflowX * x / viewSize) * 100}%;top:${(-overflowY * y / viewSize) * 100}%"`;
+}
+function updateProfileAvatarCropPreview() {
+  const draft = state.profileAvatarCropDraft;
+  const image = document.getElementById('profile-avatar-crop-preview-image');
+  const metrics = profileAvatarCropImageMetrics(draft);
+  if (!draft?.file || !image || !metrics) return;
+  image.style.width = `${metrics.imageWidth}px`;
+  image.style.height = `${metrics.imageHeight}px`;
+  image.style.left = `${-metrics.overflowX * draft.x}px`;
+  image.style.top = `${-metrics.overflowY * draft.y}px`;
 }
 function updateProfileCoverPreview() {
   const draft = state.profileCoverDraft;
@@ -669,9 +732,11 @@ async function createProfileAvatarBlob(draft) {
   if (!draft?.file || !image?.naturalWidth || !image?.naturalHeight) {
     throw new Error('تعذر تجهيز الصورة الشخصية؛ اختر صورة أخرى وحاول مجددًا.');
   }
-  const side = Math.min(image.naturalWidth, image.naturalHeight);
-  const sourceX = (image.naturalWidth - side) / 2;
-  const sourceY = (image.naturalHeight - side) / 2;
+  const side = Math.min(image.naturalWidth, image.naturalHeight) / Math.min(3, Math.max(1, Number(draft.zoom) || 1));
+  const x = Math.min(1, Math.max(0, Number.isFinite(Number(draft.x)) ? Number(draft.x) : 0.5));
+  const y = Math.min(1, Math.max(0, Number.isFinite(Number(draft.y)) ? Number(draft.y) : 0.5));
+  const sourceX = Math.max(0, image.naturalWidth - side) * x;
+  const sourceY = Math.max(0, image.naturalHeight - side) * y;
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 1024;
@@ -701,40 +766,74 @@ async function uploadProfileImage(kind, draft, uid) {
   if (uploadedPath !== path) throw new Error(`لم يؤكد Supabase رفع ${kind === 'avatar' ? 'الصورة الشخصية' : 'الغلاف'}.`);
   return `supabase-storage://anmessa-files/${uploadedPath}`;
 }
-function selectProfileAvatarFile(file) {
+function startProfileAvatarCrop(file, options = {}) {
   if (!file || state.profileCoverBusy || state.modal?.type !== 'edit-profile') return;
   if (!file.type.startsWith('image/')) return toast('اختر ملف صورة صالحًا.');
   if (file.size >= PROFILE_AVATAR_MAX_BYTES) return toast('يجب أن يكون حجم الصورة الشخصية أقل من 10 ميغابايت.');
-  const draft = state.profileAvatarDraft;
-  if (!draft) return;
-  if (draft.objectUrl.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
+  disposeProfileAvatarCropDraft();
   const objectUrl = URL.createObjectURL(file);
-  Object.assign(draft, { file, objectUrl, image: null, imagePromise: null, clear: false, error: false });
-  const preview = document.getElementById('profile-avatar-preview');
-  if (!preview) return;
-  preview.classList.toggle('is-animated', draft.effect === 'animated');
-  preview.classList.add('has-image');
-  preview.innerHTML = `<img id="profile-avatar-preview-image" src="${esc(objectUrl)}" alt="معاينة الصورة الشخصية">`;
-  const status = document.getElementById('profile-avatar-status');
-  if (status) status.textContent = 'هذه الصورة ستظهر في معاينة الملف الشخصي بعد الحفظ.';
+  const accepted = state.profileAvatarDraft;
+  const draft = {
+    file,
+    objectUrl,
+    image: null,
+    imagePromise: null,
+    zoom: Math.min(3, Math.max(1, Number(options.zoom) || 1)),
+    x: Math.min(1, Math.max(0, Number.isFinite(Number(options.x)) ? Number(options.x) : 0.5)),
+    y: Math.min(1, Math.max(0, Number.isFinite(Number(options.y)) ? Number(options.y) : 0.5)),
+    clear: false,
+    error: false,
+    effect: accepted?.effect === 'animated' ? 'animated' : state.profileAvatarEffect
+  };
+  state.profileAvatarCropDraft = draft;
   const image = new Image();
   draft.imagePromise = new Promise((resolve, reject) => {
     image.onload = () => {
-      if (state.profileAvatarDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      if (state.profileAvatarCropDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
       draft.image = image;
+      updateProfileAvatarCropPreview();
+      const status = document.getElementById('profile-avatar-crop-status');
+      if (status) status.textContent = 'اسحب الصورة داخل الدائرة لضبط موضعها، واستخدم شريط التقريب.';
+      const applyButton = document.getElementById('profile-avatar-crop-apply');
+      if (applyButton) applyButton.disabled = false;
       resolve(image);
     };
     image.onerror = () => {
-      if (state.profileAvatarDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      if (state.profileAvatarCropDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
       draft.error = true;
-      if (status) status.textContent = 'تعذر فتح هذه الصورة؛ جرّب صيغة صورة أخرى.';
+      const status = document.getElementById('profile-avatar-crop-status');
+      if (status) status.textContent = 'تعذر فتح الصورة؛ اختر صورة أخرى.';
       toast('تعذر فتح الصورة المحددة؛ جرّب صورة أخرى.');
       reject(new Error('تعذر فتح الصورة الشخصية المحددة.'));
     };
   });
   draft.imagePromise.catch(() => {});
   image.src = objectUrl;
+  renderModal();
+}
+function selectProfileAvatarFile(file) {
+  startProfileAvatarCrop(file);
+}
+function cancelProfileAvatarCrop() {
+  if (!state.profileAvatarCropDraft) return;
+  disposeProfileAvatarCropDraft();
+  renderModal();
+  focusSearchInput('#profile-avatar-choose-button');
+}
+function applyProfileAvatarCrop() {
+  const candidate = state.profileAvatarCropDraft;
+  if (!candidate?.file || candidate.error || !candidate.image?.naturalWidth || !candidate.image?.naturalHeight) {
+    return toast('انتظر حتى تجهز معاينة الصورة، ثم حاول مجددًا.');
+  }
+  revokeProfileDraftUrl(state.profileAvatarDraft);
+  state.profileAvatarDraft = candidate;
+  state.profileAvatarCropDraft = null;
+  state.profileAvatarCropDrag = null;
+  renderModal();
   refreshProfileEditLivePreview();
+  const status = document.getElementById('profile-avatar-status');
+  if (status) status.textContent = 'تم ضبط القص؛ ستظهر الصورة بعد حفظ التغييرات.';
+  focusSearchInput('#profile-avatar-choose-button');
 }
 function selectProfileCoverFile(file) {
   if (!file || state.profileCoverBusy || state.modal?.type !== 'edit-profile') return;
@@ -1310,9 +1409,9 @@ const profileTabs = [
 function profileTop(isPublic) {
   const target = isPublic
     ? (state.targetUser || { name: 'عضو انميسا', handle: '', avatar: '' })
-    : { name: currentAccountName(), handle: '', avatar: currentAccountAvatar(), cover: state.profileCover, bio: state.profileBio, location: state.profileLocation, avatarEffect: state.profileAvatarEffect, coverEffect: state.profileCoverEffect, uid: state.authUser?.uid || '' };
+    : { name: currentAccountName(), handle: state.profileHandle ? `@${state.profileHandle}` : '', avatar: currentAccountAvatar(), cover: state.profileCover, bio: state.profileBio, location: state.profileLocation, avatarEffect: state.profileAvatarEffect, coverEffect: state.profileCoverEffect, uid: state.authUser?.uid || '' };
   const name = target.name || 'عضو انميسا';
-  const handle = isPublic ? (target.handle || '') : '';
+  const handle = target.handle || '';
   const bio = isPublic ? (target.bio || '') : (state.profileBio || '');
   const location = isPublic ? (target.location || '') : (state.profileLocation || '');
   const avatarEffect = target.avatarEffect === 'animated' ? 'is-animated' : '';
@@ -1942,7 +2041,12 @@ function focusSearchInput(selector) {
   else setTimeout(focus,0);
 }
 function closeModal() {
+  if (state.modal?.type === 'edit-profile' && state.profileAvatarCropDraft) {
+    cancelProfileAvatarCrop();
+    return;
+  }
   if (state.profileCoverBusy && state.modal?.type === 'edit-profile') return;
+  if (state.profileUsernameBusy && state.modal?.type === 'edit-username') return;
   if (state.profileEffectBusy && state.modal?.type === 'profile-effect-purchase-confirm') return;
   if (state.modal?.type === 'members' && state.modal.mode === 'new-chat') {
     clearTimeout(state.chatPeopleTimer);
@@ -2209,7 +2313,14 @@ function sectionContent(title) {
     const faqs = getManagedFaqs();
     return `<div class="support-card"><div class="support-intro">${icon('help')}<span>كيف نقدر نساعدك؟</span></div>${faqs.length ? faqs.map((faq,index)=>`<button class="faq-row ${state.openFaqIndex===index?'open':''}" data-action="support-faq" data-index="${index}"><span>${esc(faq.title)}</span>${icon('chevron')}<small>${state.openFaqIndex===index?esc(faq.answer || ''):''}</small></button>`).join('') : '<p class="section-note">لا توجد أسئلة شائعة منشورة بعد.</p>'}<button class="support-contact" data-action="staff-contact" data-id="support">تواصل مع الدعم</button></div>`;
   }
-  if (title === 'الإعدادات') return `<div class="settings-card"><button class="settings-row" data-action="setting-toggle" data-setting="notifications"><span>${icon('bell')}<span><strong>الإشعارات</strong><small>تنبيهات التطبيق على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.notifications?'on':''}"></i></button><button class="settings-row" data-action="setting-toggle" data-setting="privateProfile"><span>${icon('shield')}<span><strong>حساب خاص</strong><small>تفعيل الخصوصية على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.privateProfile?'on':''}"></i></button><button class="settings-row" data-action="toggle-theme"><span>${icon('moon')}<span><strong>المظهر</strong><small>${state.appSettings.lightMode?'فاتح':'داكن'}</small></span></span>${icon('chevron')}</button><button class="settings-row" data-action="language"><span>${icon('globe')}<span><strong>اللغة</strong><small>${esc(state.language)}</small></span></span>${icon('chevron')}</button><button class="settings-row" data-action="auth-sign-out"><span>${icon('user')}<span><strong>تسجيل الخروج</strong><small>إنهاء الجلسة على هذا الجهاز</small></span></span>${icon('chevron')}</button></div>`;
+  if (title === 'الإعدادات') return `<div class="settings-card">
+    <button class="settings-row" data-action="setting-toggle" data-setting="notifications"><span>${icon('bell')}<span><strong>الإشعارات</strong><small>تنبيهات التطبيق على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.notifications?'on':''}"></i></button>
+    <button class="settings-row" data-action="setting-toggle" data-setting="privateProfile"><span>${icon('shield')}<span><strong>حساب خاص</strong><small>تفعيل الخصوصية على هذا الجهاز</small></span></span><i class="setting-switch ${state.appSettings.privateProfile?'on':''}"></i></button>
+    <button class="settings-row" data-action="edit-username"><span>${icon('user')}<span><strong>اسم المستخدم (Username)</strong><small>عدّل المعرّف الذي يظهر في ملفك</small></span></span><small class="settings-username-value" dir="ltr">${state.profileHandle ? `@${esc(state.profileHandle)}` : 'لم يُحدّد'}</small>${icon('chevron')}</button>
+    <button class="settings-row" data-action="toggle-theme"><span>${icon('moon')}<span><strong>المظهر</strong><small>${state.appSettings.lightMode?'فاتح':'داكن'}</small></span></span>${icon('chevron')}</button>
+    <button class="settings-row" data-action="language"><span>${icon('globe')}<span><strong>اللغة</strong><small>${esc(state.language)}</small></span></span>${icon('chevron')}</button>
+    <button class="settings-row" data-action="auth-sign-out"><span>${icon('user')}<span><strong>تسجيل الخروج</strong><small>إنهاء الجلسة على هذا الجهاز</small></span></span>${icon('chevron')}</button>
+  </div>`;
   if (title === 'متجر العناصر') {
     const items = getManagedStoreItems();
     return `<div class="store-balance"><span>رصيدك</span><strong>${walletBalanceText()} <i>🪙</i></strong>${walletRetryButton()}</div>${items.length ? `<div class="store-grid">${items.map(item=>`<article class="store-card">${item.imageUrl ? `<img class="store-item-image" src="${ASSET(item.imageUrl)}" alt="${esc(item.title)}" loading="lazy">` : `<span class="store-item-icon">${icon(item.icon)}</span>`}<strong>${esc(item.title)}</strong><small>${item.cost} عملة</small>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button data-action="buy-item" data-id="${esc(item.id)}" ${state.walletStatus !== 'ready' || state.purchasedItems.has(item.id)?'disabled':''}>${state.purchasedItems.has(item.id)?'تم الشراء ✓':state.walletStatus==='ready'?'شراء':'جار التحقق من الرصيد'}</button></article>`).join('')}</div>` : emptyState('لا توجد عناصر متاحة في المتجر بعد.')}`;
@@ -2316,7 +2427,7 @@ function composerMentionSuggestionsMarkup() {
   if (composer.mentionLoading) return '<div class="compose-search-state">جار البحث عن ملفات عامة…</div>';
   if (composer.mentionError) return `<div class="compose-search-state error">${esc(composer.mentionError)}</div>`;
   if (!composer.mentionResults.length) return '<div class="compose-search-state">لا توجد ملفات عامة مطابقة.</div>';
-  return composer.mentionResults.map(user => `<button type="button" class="compose-picker-result" data-action="compose-mention-select" data-uid="${esc(user.uid)}">${avatar(user.avatar, user.name, 'compose-picker-avatar')}<span><strong>${esc(user.name)}</strong><small>ذكر في المنشور</small></span>${icon('plus')}</button>`).join('');
+  return composer.mentionResults.map(user => `<button type="button" class="compose-picker-result" data-action="compose-mention-select" data-uid="${esc(user.uid)}">${avatar(user.avatar, user.name, 'compose-picker-avatar')}<span><strong>${esc(user.name)}</strong><small>${user.handle ? `${esc(user.handle)} · ` : ''}ذكر في المنشور</small></span>${icon('plus')}</button>`).join('');
 }
 function composerLinkResultsMarkup() {
   const composer = state.composer;
@@ -2504,19 +2615,30 @@ function profileAvatarEditorMarkup() {
   const draft = state.profileAvatarDraft || { objectUrl: currentAccountAvatar(), effect: state.profileAvatarEffect, clear: false };
   const hasImage = Boolean(draft.objectUrl);
   const imageMarkup = hasImage
-    ? `<img id="profile-avatar-preview-image" src="${esc(draft.objectUrl)}" alt="معاينة الصورة الشخصية">`
+    ? `<span class="profile-avatar-image-clip"><img id="profile-avatar-preview-image" src="${esc(draft.objectUrl)}" alt="معاينة الصورة الشخصية" ${profileAvatarImageStyle(draft,112)}></span>`
     : `<span class="profile-avatar-preview-empty">${icon('user')}</span>`;
   const status = draft.file
-    ? 'ستظهر هذه الصورة الشخصية بعد حفظ التغييرات.'
-    : draft.clear ? 'ستُستعاد صورة Google الافتراضية.' : 'اختر صورة لمعاينتها قبل الحفظ.';
+    ? 'تم ضبط القص؛ ستظهر الصورة بعد حفظ التغييرات.'
+    : draft.clear ? 'ستُستعاد صورة Google الافتراضية.' : 'اختر صورة لتحديد موضعها وقصّها قبل الحفظ.';
   return `<div class="profile-avatar-editor">
     <input class="chat-file-input" type="file" id="profile-avatar-input" accept="image/*" tabindex="-1" aria-hidden="true">
     <div class="profile-avatar-preview ${draft.effect === 'animated' ? 'is-animated' : ''} ${hasImage ? 'has-image' : ''}" id="profile-avatar-preview">${imageMarkup}</div>
-    <div class="profile-avatar-editor-actions"><button type="button" class="profile-cover-choose" data-action="profile-avatar-choose">${icon('image')}<span>${draft.file ? 'اختيار صورة أخرى' : 'اختيار صورة شخصية'}</span></button><button type="button" class="profile-image-reset" data-action="profile-avatar-reset">استعادة صورة Google</button></div>
+    <div class="profile-avatar-editor-actions"><button id="profile-avatar-choose-button" type="button" class="profile-cover-choose" data-action="profile-avatar-choose">${icon('image')}<span>${draft.file ? 'اختيار صورة أخرى' : 'اختيار صورة شخصية'}</span></button>${draft.file ? `<button type="button" class="profile-image-reset" data-action="profile-avatar-crop-edit">تعديل القص</button>` : ''}<button type="button" class="profile-image-reset" data-action="profile-avatar-reset">استعادة صورة Google</button></div>
     <small class="profile-avatar-status" id="profile-avatar-status" role="status">${status}</small>
     ${profileEffectOptionsMarkup('avatar', draft, PROFILE_AVATAR_MOTION_ITEM, 50)}
-    <p class="profile-cover-crop-help">ستُقص الصورة إلى إطار دائري في معاينة الملف الشخصي.</p>
+    <p class="profile-cover-crop-help">اسحب الصورة داخل الدائرة واضبط التقريب لتحديد الجزء الظاهر.</p>
   </div>`;
+}
+function profileAvatarCropMarkup() {
+  const draft = state.profileAvatarCropDraft;
+  if (!draft) return '';
+  return `<div class="modal-backdrop profile-avatar-crop-backdrop" data-action="profile-avatar-crop-cancel"><section class="profile-avatar-crop-screen" data-stop role="dialog" aria-modal="true" aria-labelledby="profile-avatar-crop-title">
+    <header class="profile-avatar-crop-head"><button type="button" class="profile-avatar-crop-back" data-action="profile-avatar-crop-cancel" aria-label="رجوع">${icon('arrow')}</button><div><strong id="profile-avatar-crop-title">معاينة وقص الصورة</strong><small>حرّك الصورة واختر الجزء الذي تريده</small></div></header>
+    <div class="profile-avatar-crop-stage" id="profile-avatar-crop-preview"><img id="profile-avatar-crop-preview-image" src="${esc(draft.objectUrl)}" alt="معاينة قص الصورة الشخصية" draggable="false"><span class="profile-avatar-crop-ring" aria-hidden="true"></span></div>
+    <p class="profile-avatar-crop-status" id="profile-avatar-crop-status" role="status">جار تجهيز الصورة…</p>
+    <label class="profile-cover-zoom-label profile-avatar-crop-zoom" for="profile-avatar-crop-zoom"><span>ضبط التقريب</span><input type="range" id="profile-avatar-crop-zoom" min="1" max="3" step="0.01" value="${Number(draft.zoom) || 1}" aria-label="تقريب الصورة الشخصية"></label>
+    <div class="profile-avatar-crop-actions"><button type="button" class="profile-image-reset" data-action="profile-avatar-crop-cancel">إلغاء</button><button type="button" class="detail-primary" id="profile-avatar-crop-apply" data-action="profile-avatar-crop-apply" ${draft.image && !draft.error ? '' : 'disabled'}>استخدام الصورة</button></div>
+  </section></div>`;
 }
 function profileCoverEditorMarkup() {
   const draft = state.profileCoverDraft || { objectUrl: state.profileCover || '', file: null, zoom: 1, effect: state.profileCoverEffect, clear: false };
@@ -2545,9 +2667,12 @@ function profileEditLivePreviewMarkup() {
   const coverUrl = coverDraft.clear ? '' : coverDraft.objectUrl || '';
   const avatarEffect = avatarDraft.effect === 'animated' ? 'is-animated' : '';
   const coverEffect = coverDraft.effect === 'animated' ? 'is-animated' : '';
+  const avatarMarkup = avatarUrl
+    ? `<span class="profile-edit-live-avatar-image-clip"><img src="${esc(avatarUrl)}" alt="معاينة الصورة الشخصية" ${profileAvatarImageStyle(avatarDraft,78)}></span>`
+    : `<span>${icon('user')}</span>`;
   return `<section id="profile-edit-live-preview" class="profile-edit-live-preview" aria-label="معاينة الملف الشخصي قبل الحفظ">
     <div class="profile-edit-live-cover ${coverEffect}" id="profile-edit-live-cover">${coverUrl ? `<img src="${esc(coverUrl)}" alt="معاينة الغلاف">` : `<span>${icon('background')} غلاف افتراضي</span>`}</div>
-    <div class="profile-edit-live-avatar ${avatarEffect}" id="profile-edit-live-avatar">${avatarUrl ? `<img src="${esc(avatarUrl)}" alt="معاينة الصورة الشخصية">` : `<span>${icon('user')}</span>`}</div>
+    <div class="profile-edit-live-avatar ${avatarEffect}" id="profile-edit-live-avatar">${avatarMarkup}</div>
     <div class="profile-edit-live-copy"><strong id="profile-edit-live-name">${esc(edit.displayName || 'اسمك الظاهر')}</strong><p id="profile-edit-live-bio">${esc(edit.bio || 'ستظهر نبذتك هنا.')}</p><small id="profile-edit-live-location">${edit.location ? `${icon('globe')} ${esc(edit.location)}` : 'الموقع اختياري'}</small></div>
     <span class="profile-edit-preview-caption">معاينة مباشرة — لن تُحفظ حتى تضغط «حفظ التغييرات»</span>
   </section>`;
@@ -2587,7 +2712,7 @@ function newChatPeopleMarkup() {
   if (state.chatPeopleLoading) return '<p class="member-empty" role="status">جار البحث عن الأعضاء…</p>';
   if (state.chatPeopleError) return `<div class="member-empty chat-search-error" role="alert">تعذر البحث الآن.<button type="button" data-action="new-chat-search-retry">إعادة المحاولة</button></div>`;
   if (!state.chatPeople.length) return '<p class="member-empty">لم نعثر على عضو عام بهذا الاسم.</p>';
-  return state.chatPeople.map(person => `<div class="member-row">${avatar(person.avatar,person.name,'avatar')}<div class="member-info"><strong>${esc(person.name)}</strong><small>ملف عام</small></div><button type="button" class="follow-btn" data-action="start-member-chat" data-uid="${esc(person.uid)}">مراسلة</button></div>`).join('');
+  return state.chatPeople.map(person => `<div class="member-row">${avatar(person.avatar,person.name,'avatar')}<div class="member-info"><strong>${esc(person.name)}</strong><small>${person.userHandle ? esc(person.userHandle) : 'ملف عام'}</small></div><button type="button" class="follow-btn" data-action="start-member-chat" data-uid="${esc(person.uid)}">مراسلة</button></div>`).join('');
 }
 function updateNewChatPeopleMarkup() {
   const list = document.querySelector('#modal-root .member-list');
@@ -2700,6 +2825,14 @@ function renderModal() {
       <div class="form-field-label profile-cover-field"><span>صورة الغلاف</span>${profileCoverEditorMarkup()}</div>
       <button class="detail-primary profile-save-button" type="submit">حفظ التغييرات</button>
       <p class="profile-birthday-privacy">تاريخ الميلاد خاص ولا يظهر للزوار.</p>
+    </form></div>`;
+  } else if (type === 'edit-username') {
+    const handle = String(state.profileHandle || '').replace(/^@+/, '').toLowerCase();
+    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet username-edit-sheet" data-form="edit-username" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل اسم المستخدم</span><button type="button" class="sheet-close" data-action="close-modal" aria-label="إغلاق تعديل اسم المستخدم">×</button></div>
+      <label class="form-field-label username-form-label">Username<input type="text" name="username" data-bind="username-input" dir="ltr" value="${esc(handle)}" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="مثال: mazen_01" required></label>
+      <div class="username-live-card"><small>معاينة اسمك</small><strong id="username-live-preview" dir="ltr">@${esc(handle || 'username')}</strong></div>
+      <p class="username-help">استخدم 3–24 حرفًا إنجليزيًا صغيرًا أو رقمًا أو شرطة سفلية (_)، دون مسافات. يجب أن يكون الاسم متاحًا وفريدًا.</p>
+      <div class="username-actions"><button type="button" class="profile-image-reset" data-action="close-modal" ${state.profileUsernameBusy?'disabled':''}>إلغاء</button><button type="submit" class="detail-primary" ${state.profileUsernameBusy?'disabled':''}>${state.profileUsernameBusy?'جار الحفظ…':'حفظ اسم المستخدم'}</button></div>
     </form></div>`;
   } else if (type === 'create-review') {
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="review" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>كتابة مراجعة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><label class="form-field-label">نوع العمل<select name="kind"><option value="anime">أنمي</option><option value="manga">مانجا</option></select></label><label class="form-field-label">اسم العمل<input name="title" maxlength="100" placeholder="اسم الأنمي أو المانجا" required></label><label class="form-field-label">التقييم<select name="rating"><option value="5">٥ نجوم</option><option value="4">٤ نجوم</option><option value="3">٣ نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select></label><label class="form-field-label">مراجعتك<textarea name="review" maxlength="1200" placeholder="اكتب رأيك..." required></textarea></label><button class="detail-primary" type="submit">نشر المراجعة</button></form></div>`;
@@ -2850,8 +2983,12 @@ function renderModal() {
   } else {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet"><div class="sheet-handle"></div><div class="sheet-title">${esc(type)}</div></section></div>`;
   }
+  if (type === 'edit-profile' && state.profileAvatarCropDraft) html += profileAvatarCropMarkup();
   root.innerHTML = html;
-  if (type === 'edit-profile') updateProfileCoverPreview();
+  if (type === 'edit-profile') {
+    updateProfileCoverPreview();
+    updateProfileAvatarCropPreview();
+  }
 }
 
 function openGroup(index, groupId = '') {
@@ -3478,6 +3615,7 @@ function bootstrapSupabaseRole(user) {
         if (typeof profile.bio === 'string') state.profileBio = profile.bio;
         if (typeof profile.location === 'string') state.profileLocation = profile.location;
         if (typeof profile.birthDate === 'string') state.profileBirthDate = profile.birthDate;
+        if (typeof profile.handle === 'string') state.profileHandle = profile.handle.replace(/^@+/, '').toLowerCase();
         state.profileAvatar = avatarUrl;
         state.profileCover = coverUrl;
         state.profileAvatarEffect = profile.avatarEffect === 'animated' ? 'animated' : 'default';
@@ -3525,7 +3663,7 @@ async function beginSupabaseAuthentication(options = {}) {
 }
 function handleAction(action, button) {
   if ((!state.authReady || !state.authUser) && action !== 'auth-provider') return;
-  const memberActions = new Set(['compose','like-post','like-reel','follow','edit-profile','profile-effect','confirm-profile-effect-purchase','create-group','join-group','join-event','buy-item','library-remove','library-status','add-to-library','toggle-favorite','remove-favorite','save-article','save-reel','post-save','post-hide','choose-reaction','reply-comment','like-comment','new-chat','start-member-chat','open-chat','open-profile-chat','open-group-room','group-members','group-members-retry','group-toggle-pin','group-toggle-mute','group-delete-chat','group-delete-messages','group-confirm-action','chat-options','chat-picker-toggle','chat-picker-tab','chat-emoji-category','chat-insert-emoji','chat-send-sticker','chat-choose-file','chat-record','chat-pin','chat-mute','chat-block','chat-clear','chat-delete-contact','chat-report','chat-confirm-action']);
+  const memberActions = new Set(['compose','like-post','like-reel','follow','edit-profile','edit-username','profile-effect','confirm-profile-effect-purchase','create-group','join-group','join-event','buy-item','library-remove','library-status','add-to-library','toggle-favorite','remove-favorite','save-article','save-reel','post-save','post-hide','choose-reaction','reply-comment','like-comment','new-chat','start-member-chat','open-chat','open-profile-chat','open-group-room','group-members','group-members-retry','group-toggle-pin','group-toggle-mute','group-delete-chat','group-delete-messages','group-confirm-action','chat-options','chat-picker-toggle','chat-picker-tab','chat-emoji-category','chat-insert-emoji','chat-send-sticker','chat-choose-file','chat-record','chat-pin','chat-mute','chat-block','chat-clear','chat-delete-contact','chat-report','chat-confirm-action']);
   if (memberActions.has(action) && !state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
   if (memberActions.has(action) && state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
   const tab = button.dataset.tab;
@@ -4034,13 +4172,25 @@ function handleAction(action, button) {
     case 'open-article': openItemDetail('article',button.dataset.id||''); break;
     case 'open-event': openSection('الفعاليات'); break;
     case 'edit-profile': beginEditProfile(); break;
+    case 'edit-username':
+      if (!state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
+      setModal('edit-username');
+      focusSearchInput('[data-bind="username-input"]');
+      break;
     case 'profile-avatar-choose': document.getElementById('profile-avatar-input')?.click(); break;
+    case 'profile-avatar-crop-edit': {
+      const draft = state.profileAvatarDraft;
+      if (draft?.file) startProfileAvatarCrop(draft.file,{zoom:draft.zoom,x:draft.x,y:draft.y});
+      break;
+    }
+    case 'profile-avatar-crop-cancel': cancelProfileAvatarCrop(); break;
+    case 'profile-avatar-crop-apply': applyProfileAvatarCrop(); break;
     case 'profile-avatar-reset': {
       if (state.profileCoverBusy) break;
       const draft = state.profileAvatarDraft;
       if (!draft) break;
-      if (draft.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
-      Object.assign(draft, { file: null, image: null, imagePromise: null, objectUrl: state.authUser?.photoURL || '', clear: true, error: false });
+      revokeProfileDraftUrl(draft);
+      Object.assign(draft, { file: null, image: null, imagePromise: null, objectUrl: state.authUser?.photoURL || '', zoom: 1, x: 0.5, y: 0.5, clear: true, error: false });
       renderModal();
       refreshProfileEditLivePreview();
       break;
@@ -4267,6 +4417,15 @@ document.addEventListener('input', (event) => {
     state.profileEditDraft[target.name] = target.value;
     refreshProfileEditLivePreview();
   }
+  if (target.dataset.bind === 'username-input') {
+    const preview = document.getElementById('username-live-preview');
+    const normalized = String(target.value || '').trim().replace(/^@+/, '').toLowerCase();
+    if (preview) preview.textContent = `@${normalized || 'username'}`;
+  }
+  if (target.id === 'profile-avatar-crop-zoom' && state.profileAvatarCropDraft?.file) {
+    state.profileAvatarCropDraft.zoom = Math.min(3, Math.max(1, Number(target.value) || 1));
+    updateProfileAvatarCropPreview();
+  }
   if (target.id === 'profile-cover-zoom') {
     if (state.profileCoverDraft?.file) {
       state.profileCoverDraft.zoom = Math.min(3, Math.max(1, Number(target.value) || 1));
@@ -4343,6 +4502,23 @@ document.addEventListener('input', (event) => {
 });
 document.addEventListener('pointerdown', event => {
   if (state.profileCoverBusy) return;
+  const avatarEditor = event.target?.closest?.('#profile-avatar-crop-preview');
+  const avatarMetrics = profileAvatarCropImageMetrics();
+  if (avatarEditor && avatarMetrics && state.profileAvatarCropDraft) {
+    const draft = state.profileAvatarCropDraft;
+    state.profileAvatarCropDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: draft.x,
+      y: draft.y,
+      overflowX: avatarMetrics.overflowX,
+      overflowY: avatarMetrics.overflowY
+    };
+    avatarEditor.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+    return;
+  }
   const editor = event.target?.closest?.('#profile-cover-preview');
   const metrics = profileCoverImageMetrics();
   if (!editor || !metrics) return;
@@ -4360,6 +4536,15 @@ document.addEventListener('pointerdown', event => {
   event.preventDefault();
 });
 document.addEventListener('pointermove', event => {
+  const avatarDrag = state.profileAvatarCropDrag;
+  const avatarDraft = state.profileAvatarCropDraft;
+  if (avatarDrag && avatarDraft && avatarDrag.pointerId === event.pointerId) {
+    avatarDraft.x = avatarDrag.overflowX > 0 ? Math.min(1, Math.max(0, avatarDrag.x - (event.clientX - avatarDrag.startX) / avatarDrag.overflowX)) : 0.5;
+    avatarDraft.y = avatarDrag.overflowY > 0 ? Math.min(1, Math.max(0, avatarDrag.y - (event.clientY - avatarDrag.startY) / avatarDrag.overflowY)) : 0.5;
+    updateProfileAvatarCropPreview();
+    event.preventDefault();
+    return;
+  }
   const drag = state.profileCoverDrag;
   const draft = state.profileCoverDraft;
   if (!drag || !draft || drag.pointerId !== event.pointerId) return;
@@ -4371,9 +4556,13 @@ document.addEventListener('pointermove', event => {
 for (const eventName of ['pointerup', 'pointercancel']) {
   document.addEventListener(eventName, event => {
     if (state.profileCoverDrag?.pointerId === event.pointerId) state.profileCoverDrag = null;
+    if (state.profileAvatarCropDrag?.pointerId === event.pointerId) state.profileAvatarCropDrag = null;
   });
 }
-window.addEventListener('resize', updateProfileCoverPreview);
+window.addEventListener('resize', () => {
+  updateProfileCoverPreview();
+  updateProfileAvatarCropPreview();
+});
 document.addEventListener('change', (event) => {
   const input = event.target;
   if (input.id === 'profile-avatar-input') {
@@ -4409,9 +4598,46 @@ document.addEventListener('submit', async (event) => {
   if (!form.dataset.form) return;
   event.preventDefault();
   if (!state.authReady || !state.authUser) return;
-  const memberOnlyForms = ['create-group','compose','comment','edit-profile','review','post-report','chat','group-chat','group-edit','chat-report'];
+  const memberOnlyForms = ['create-group','compose','comment','edit-profile','edit-username','review','post-report','chat','group-chat','group-edit','chat-report'];
   if (memberOnlyForms.includes(form.dataset.form) && !state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
   if (memberOnlyForms.includes(form.dataset.form) && state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
+  if (form.dataset.form === 'edit-username') {
+    const data = new FormData(form);
+    const handle = String(data.get('username') || '').trim().replace(/^@+/, '').toLowerCase();
+    const reserved = new Set(['admin','administrator','anmessa','api','help','moderator','null','owner','settings','support','system','undefined']);
+    if (!/^[a-z0-9_]{3,24}$/.test(handle) || reserved.has(handle)) return toast('اسم المستخدم يجب أن يتكون من 3–24 حرفًا إنجليزيًا أو رقمًا أو _، ولا يمكن استخدام هذا الاسم.');
+    if (state.profileUsernameBusy) return;
+    if (handle === state.profileHandle) { closeModal(); return toast('اسم المستخدم لم يتغير.'); }
+    const uid = state.authUser.uid;
+    state.profileUsernameBusy = true;
+    const controls = [...form.querySelectorAll('button,input')];
+    const previousDisabled = controls.map(control => control.disabled);
+    const submitButton = form.querySelector('button[type="submit"]');
+    const previousSubmitText = submitButton?.textContent || '';
+    controls.forEach(control => { control.disabled = true; });
+    if (submitButton) submitButton.textContent = 'جار حفظ اسم المستخدم…';
+    try {
+      const result = await callBackend('updateUsername', { handle });
+      if (state.authUser?.uid !== uid) return;
+      if (String(result?.handle || '') !== handle) throw new Error('لم يؤكد Supabase حفظ اسم المستخدم.');
+      state.profileHandle = handle;
+      state.profileUsernameBusy = false;
+      clearPublicProfilesCache();
+      closeModal();
+      render(true);
+      toast('تم حفظ اسم المستخدم.');
+    } catch (error) {
+      state.profileUsernameBusy = false;
+      if (state.authUser?.uid !== uid) return;
+      controls.forEach((control, index) => { control.disabled = previousDisabled[index]; });
+      if (submitButton) submitButton.textContent = previousSubmitText;
+      const raw = String(error?.message || '');
+      if (/username_taken/i.test(raw) || error?.code === '23505') return toast('اسم المستخدم مستخدم بالفعل؛ اختر اسمًا آخر.');
+      if (/invalid_username/i.test(raw)) return toast('اسم المستخدم غير صالح أو محجوز.');
+      toast(`تعذر حفظ اسم المستخدم: ${raw || authErrorMessage(error)}`);
+    }
+    return;
+  }
   if (form.dataset.form === 'create-group') {
     const data = new FormData(form);
     const name = String(data.get('groupName') || '').trim();
