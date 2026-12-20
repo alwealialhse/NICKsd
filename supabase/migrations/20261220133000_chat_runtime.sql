@@ -485,7 +485,7 @@ BEGIN
     RAISE EXCEPTION USING errcode = '22023', message = 'invalid_chat_message_type';
   END IF;
 
-  SELECT c,cm INTO v_conversation,v_membership
+  SELECT c.* INTO v_conversation
   FROM public.chat_conversations c
   JOIN public.chat_members cm ON cm.conversation_id = c.id AND cm.user_uid = v_uid
   WHERE c.id = p_conversation_id AND public.app_is_chat_member(c.id)
@@ -493,6 +493,9 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION USING errcode = '42501', message = 'chat_membership_required';
   END IF;
+  SELECT cm.* INTO v_membership
+  FROM public.chat_members cm
+  WHERE cm.conversation_id = p_conversation_id AND cm.user_uid = v_uid;
 
   IF v_conversation.kind = 'direct' THEN
     IF v_membership.blocked THEN
@@ -587,7 +590,7 @@ DECLARE
   v_kind text;
   v_member public.chat_members%ROWTYPE;
 BEGIN
-  SELECT c.kind,cm INTO v_kind,v_member
+  SELECT c.kind INTO v_kind
   FROM public.chat_conversations c
   JOIN public.chat_members cm ON cm.conversation_id = c.id AND cm.user_uid = v_uid
   WHERE c.id = p_conversation_id AND public.app_is_chat_member(c.id)
@@ -595,6 +598,9 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION USING errcode = '42501', message = 'chat_membership_required';
   END IF;
+  SELECT cm.* INTO v_member
+  FROM public.chat_members cm
+  WHERE cm.conversation_id = p_conversation_id AND cm.user_uid = v_uid;
   IF p_blocked IS NOT NULL AND v_kind <> 'direct' THEN
     RAISE EXCEPTION USING errcode = '22023', message = 'cannot_block_group';
   END IF;
