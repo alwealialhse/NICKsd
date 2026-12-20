@@ -134,11 +134,53 @@ export async function callBackend(name, payload = {}) {
     case 'createPaidGroup': rpcName = 'app_create_paid_group'; args = {
       p_name: String(data.name || ''), p_description: String(data.description || ''), p_request_id: String(data.requestId || '')
     }; break;
+    case 'searchChatProfiles': rpcName = 'app_search_chat_profiles'; args = {
+      p_query: String(data.query || ''), p_limit: Math.min(20, Math.max(1, Number(data.limit) || 12))
+    }; break;
+    case 'openDirectChat': rpcName = 'app_open_direct_chat'; args = { p_target_uid: String(data.targetUid || '') }; break;
+    case 'joinChatGroup': rpcName = 'app_join_chat_group'; args = { p_group_id: String(data.groupId || '') }; break;
+    case 'listChatConversations': rpcName = 'app_list_chat_conversations'; break;
+    case 'listChatGroupMembers': rpcName = 'app_list_chat_group_members'; args = { p_group_id: String(data.groupId || '') }; break;
+    case 'listChatMessages': rpcName = 'app_list_chat_messages'; args = {
+      p_conversation_id: String(data.conversationId || ''),
+      p_before: data.before ? String(data.before) : null,
+      p_limit: Math.min(100, Math.max(1, Number(data.limit) || 80))
+    }; break;
+    case 'sendChatMessage': rpcName = 'app_send_chat_message'; args = {
+      p_conversation_id: String(data.conversationId || ''),
+      p_message_type: String(data.messageType || ''),
+      p_body: String(data.body || ''),
+      p_payload: data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload) ? data.payload : {},
+      p_media_id: data.mediaId ? String(data.mediaId) : null
+    }; break;
+    case 'setChatPreferences': rpcName = 'app_set_chat_preferences'; args = {
+      p_conversation_id: String(data.conversationId || ''),
+      p_muted: typeof data.muted === 'boolean' ? data.muted : null,
+      p_blocked: typeof data.blocked === 'boolean' ? data.blocked : null,
+      p_pinned: typeof data.pinned === 'boolean' ? data.pinned : null
+    }; break;
+    case 'clearChatHistory': rpcName = 'app_clear_chat_history'; args = { p_conversation_id: String(data.conversationId || '') }; break;
+    case 'archiveChat': rpcName = 'app_archive_chat'; args = { p_conversation_id: String(data.conversationId || '') }; break;
+    case 'prepareChatMedia': rpcName = 'app_prepare_chat_media'; args = {
+      p_conversation_id: String(data.conversationId || ''),
+      p_media_kind: String(data.mediaKind || ''),
+      p_content_type: String(data.contentType || ''),
+      p_size_bytes: Number(data.sizeBytes) || 0,
+      p_file_name: String(data.fileName || '')
+    }; break;
+    case 'completeChatMedia': rpcName = 'app_complete_chat_media'; args = { p_media_id: String(data.mediaId || '') }; break;
     case 'updateUserProfile': rpcName = 'app_update_profile'; args = {
       p_display_name: String(data.displayName ?? auth.currentUser?.displayName ?? ''),
       p_bio: String(data.bio || ''),
       p_cover_url: data.coverURL == null ? null : String(data.coverURL),
-      p_visibility: data.visibility == null ? null : String(data.visibility)
+      p_visibility: data.visibility == null ? null : String(data.visibility),
+      p_avatar_url: data.avatarURL == null ? null : String(data.avatarURL),
+      p_clear_cover: data.clearCover === true,
+      p_clear_avatar: data.clearAvatar === true,
+      p_location: data.location == null ? null : String(data.location),
+      p_birth_date: data.birthDate == null ? null : String(data.birthDate),
+      p_avatar_effect: data.avatarEffect == null ? null : String(data.avatarEffect),
+      p_cover_effect: data.coverEffect == null ? null : String(data.coverEffect)
     }; break;
     case 'createPost': rpcName = 'app_create_post'; args = {
       p_text: String(data.text || ''),
@@ -174,6 +216,17 @@ export async function callBackend(name, payload = {}) {
     case 'listAdminUsers': rpcName = 'app_admin_list_users'; args = {
       p_search: String(data.search || ''), p_page_size: Number(data.pageSize) || 100,
       p_page_token: data.pageToken == null ? null : String(data.pageToken)
+    }; break;
+    case 'searchWalletUsers': rpcName = 'app_admin_search_wallet_users'; args = {
+      p_search: String(data.search || ''), p_page_size: Number(data.pageSize) || 25,
+      p_page_token: data.pageToken == null ? null : String(data.pageToken)
+    }; break;
+    case 'adjustWallet': rpcName = 'app_admin_adjust_wallet'; args = {
+      p_target_uid: String(data.uid || ''),
+      p_action: String(data.action || ''),
+      p_amount: Number(data.amount),
+      p_reason: String(data.reason || ''),
+      p_request_id: String(data.requestId || '')
     }; break;
     case 'adminReadCollection': rpcName = 'app_admin_read_collection'; args = {
       p_collection: String(data.collection || ''), p_limit: Number(data.limit) || 100
@@ -248,6 +301,26 @@ export async function listenForAppNotifications(callback) {
     .subscribe(status => {
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         console.warn('Supabase Realtime subscription failed:', status);
+      }
+    });
+  return () => { void supabase.removeChannel(channel); };
+}
+
+export function listenForChatMessages(callback) {
+  ensureSupabaseConfigured();
+  const uid = auth.currentUser?.uid;
+  if (typeof callback !== 'function' || !uid) return () => {};
+  const channelId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const channel = supabase.channel(`chat-messages-${uid}-${channelId}`)
+    .on('postgres_changes', {
+      event: 'INSERT', schema: 'public', table: 'chat_messages'
+    }, change => {
+      const message = change.new || {};
+      if (message.conversation_id) callback(message);
+    })
+    .subscribe(status => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        console.warn('Supabase chat Realtime subscription failed:', status);
       }
     });
   return () => { void supabase.removeChannel(channel); };

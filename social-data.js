@@ -21,7 +21,7 @@ async function readProfileRows(ids) {
   if (!uniqueIds.length) return new Map();
   ensureSupabaseConfigured();
   const { data, error } = await supabase.from('public_profiles')
-    .select('id,display_name,photo_url,bio,visibility,cover_url,created_at,updated_at')
+    .select('id,display_name,photo_url,bio,visibility,cover_url,created_at,updated_at,location,avatar_effect,cover_effect')
     .in('id', uniqueIds).limit(Math.min(500, uniqueIds.length));
   if (error) throw error;
   return new Map((data || []).map(profile => [profile.id, profile]));
@@ -37,6 +37,9 @@ async function resolveProfile(profile) {
     bio: String(profile.bio || ''),
     visibility: profile.visibility || 'public',
     coverURL: await getSignedMediaUrl(profile.cover_url || ''),
+    location: String(profile.location || ''),
+    avatarEffect: profile.avatar_effect === 'animated' ? 'animated' : 'default',
+    coverEffect: profile.cover_effect === 'animated' ? 'animated' : 'default',
     createdAt: profile.created_at || '',
     updatedAt: profile.updated_at || ''
   };
@@ -321,6 +324,9 @@ export async function loadPublicProfile(uid) {
     avatar: profile.photoURL || '',
     cover: profile.coverURL || '',
     bio: profile.bio || '',
+    location: profile.location || '',
+    avatarEffect: profile.avatarEffect || 'default',
+    coverEffect: profile.coverEffect || 'default',
     posts
   };
 }
@@ -404,4 +410,153 @@ export function submitContentReport(targetType, targetId, reason, details = '') 
     reason: String(reason || '').trim(),
     details: String(details || '').trim()
   });
+}
+
+export async function searchChatProfiles(query = '') {
+  const text = String(query || '').trim();
+  if (text.length < 2) return [];
+  const rows = await callBackend('searchChatProfiles', { query: text, limit: 12 });
+  if (!Array.isArray(rows)) throw new Error('استجابة البحث عن الأعضاء غير صالحة.');
+  const people = await Promise.all(rows.map(async person => ({
+    uid: String(person?.uid || ''),
+    name: String(person?.name || '').trim() || 'عضو انميسا',
+    userHandle: String(person?.userHandle || person?.handle || ''),
+    avatar: await getSignedMediaUrl(person?.avatar || '').catch(() => '')
+  })));
+  return people.filter(person => person.uid);
+}
+
+export async function loadChatInbox() {
+  const rows = await callBackend('listChatConversations');
+  if (!Array.isArray(rows)) throw new Error('استجابة صندوق المحادثات غير صالحة.');
+  return Promise.all(rows.map(async row => {
+    const kind = row?.kind === 'group' ? 'group' : 'direct';
+    const lastMessageAt = row?.lastMessageAt || row?.time || '';
+    const avatar = await getSignedMediaUrl(row?.avatar || '').catch(() => '');
+    return {
+      id: String(row?.id || row?.conversationId || ''),
+      conversationId: String(row?.conversationId || row?.id || ''),
+      kind,
+      groupId: String(row?.groupId || ''),
+      targetUid: String(row?.targetUid || ''),
+      name: String(row?.name || (kind === 'group' ? 'مجموعة' : 'عضو انميسا')),
+      title: String(row?.title || ''),
+      description: String(row?.description || ''),
+      img: avatar,
+      avatar,
+      userHandle: String(row?.userHandle || row?.handle || ''),
+      preview: String(row?.preview || ''),
+      lastMessageAt,
+      time: formatTime(lastMessageAt),
+      unread: Math.max(0, Math.trunc(Number(row?.unread) || 0)),
+      pinned: row?.pinned === true,
+      muted: row?.muted === true,
+      blocked: row?.blocked === true,
+      blockedByOther: row?.blockedByOther === true,
+      canSend: row?.canSend !== false,
+      staffOnly: row?.staffOnly === true,
+      role: String(row?.role || ''),
+      members: Math.max(0, Math.trunc(Number(row?.members) || 0))
+    };
+  })).then(conversations => conversations.filter(chat => chat.id));
+}
+
+function formatChatClock(value) {
+  const date = asDate(value);
+  return date ? date.toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+export async function loadChatMessages(conversationId, { before = null, limit = 80 } = {}) {
+  const id = String(conversationId || '').trim();
+  if (!id || id.includes('/')) throw new Error('معرّف المحادثة غير صالح.');
+  const result = await callBackend('listChatMessages', { conversationId: id, before, limit });
+  const rows = Array.isArray(result) ? result : Array.isArray(result?.messages) ? result.messages : null;
+  if (!rows) throw new Error('استجابة رسائل المحادثة غير صالحة.');
+  return Promise.all(rows.map(async row => {
+    const createdAt = row?.createdAt || row?.created_at || '';
+    const mediaURL = await getSignedMediaUrl(row?.mediaURL || row?.mediaUrl || '').catch(() => '');
+    const avatar = await getSignedMediaUrl(row?.avatar || row?.img || '').catch(() => '');
+    const messageType = String(row?.messageType || row?.message_type || 'text');
+    return {
+      id: String(row?.id || ''),
+      conversationId: String(row?.conversationId || row?.conversation_id || id),
+      senderUid: String(row?.senderUid || row?.sender_uid || ''),
+      name: String(row?.name || 'عضو انميسا'),
+      img: avatar,
+      messageType,
+      text: String(row?.text || ''),
+      sticker: String(row?.sticker || ''),
+      voice: row?.voice === true || messageType === 'voice',
+      duration: Math.max(0, Math.trunc(Number(row?.duration) || 0)),
+      mediaURL,
+      mediaType: String(row?.mediaType || row?.media_type || messageType),
+      fileName: String(row?.fileName || row?.file_name || ''),
+      mine: row?.mine === true,
+      createdAt,
+      time: formatChatClock(createdAt)
+    };
+  }));
+}
+
+export function openDirectChat(targetUid) {
+  return callBackend('openDirectChat', { targetUid: String(targetUid || '') });
+}
+
+export function joinChatGroup(groupId) {
+  return callBackend('joinChatGroup', { groupId: String(groupId || '') });
+}
+
+export async function loadChatGroupMembers(groupId) {
+  const rows = await callBackend('listChatGroupMembers', { groupId: String(groupId || '') });
+  if (!Array.isArray(rows)) throw new Error('استجابة أعضاء المجموعة غير صالحة.');
+  return Promise.all(rows.map(async member => ({
+    uid: String(member?.uid || ''),
+    name: String(member?.name || '').trim() || 'عضو انميسا',
+    handle: '',
+    img: await getSignedMediaUrl(member?.avatar || '').catch(() => ''),
+    role: String(member?.role || 'member'),
+    following: false
+  })));
+}
+
+export function sendChatMessage({ conversationId, messageType, body = '', payload = {}, mediaId = null }) {
+  return callBackend('sendChatMessage', { conversationId, messageType, body, payload, mediaId });
+}
+
+export function setChatPreferences(conversationId, preferences = {}) {
+  return callBackend('setChatPreferences', { conversationId, ...preferences });
+}
+
+export function clearChatHistory(conversationId) {
+  return callBackend('clearChatHistory', { conversationId });
+}
+
+export function archiveChat(conversationId) {
+  return callBackend('archiveChat', { conversationId });
+}
+
+export async function uploadChatMedia(conversationId, file, mediaKind) {
+  const id = String(conversationId || '').trim();
+  if (!id || id.includes('/') || !file || !['image','video','voice'].includes(mediaKind)) {
+    throw new Error('تعذر التحقق من المحادثة أو المرفق.');
+  }
+  const contentType = String(file.type || '').split(';')[0].trim().toLowerCase();
+  const prepared = await callBackend('prepareChatMedia', {
+    conversationId: id,
+    mediaKind,
+    contentType,
+    sizeBytes: Number(file.size) || 0,
+    fileName: String(file.name || (mediaKind === 'voice' ? 'voice-note' : 'مرفق'))
+  });
+  if (!prepared?.mediaId || !prepared?.path || prepared.contentType !== contentType) {
+    throw new Error('تعذر تجهيز المرفق للرفع الآمن.');
+  }
+  const { error } = await supabase.storage.from('anmessa-files').upload(prepared.path, file, {
+    cacheControl: '3600',
+    contentType: prepared.contentType,
+    upsert: false
+  });
+  if (error) throw error;
+  await callBackend('completeChatMedia', { mediaId: prepared.mediaId });
+  return { mediaId: String(prepared.mediaId), path: String(prepared.path), mediaKind };
 }

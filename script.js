@@ -12,17 +12,25 @@ import {
   signInWithProvider,
   supabase,
   getSignedMediaUrl,
+  listenForChatMessages,
   updateCurrentUserProfile
 } from './supabase.js';
 import { adminPageMarkup, mountAdminPanel } from './admin.js';
 import {
+  archiveChat,
+  clearChatHistory,
   createCommunityPost,
   createPaidGroup,
   createPostComment,
+  joinChatGroup,
+  loadChatGroupMembers,
+  loadChatInbox,
+  loadChatMessages,
   loadCommunityData,
   loadOwnWallet,
   loadPostComments,
   loadPublicAppConfig,
+  openDirectChat,
   loadPublicCatalog,
   loadPublicGroups,
   loadPublicPosts,
@@ -31,10 +39,14 @@ import {
   loadFollowCounts,
   loadFollowList,
   purchaseStoreItem,
+  searchChatProfiles,
   searchPublicProfiles,
+  sendChatMessage,
+  setChatPreferences,
   submitContentReport,
   toggleCloudFollow,
-  toggleCloudPostLike
+  toggleCloudPostLike,
+  uploadChatMedia
 } from './social-data.js';
 
 const ASSET = (name) => {
@@ -100,7 +112,15 @@ const state = {
   pendingGroupCreation: null,
   groupCreateBusy: false,
   profileBio: '',
+  profileLocation: '',
+  profileBirthDate: '',
+  profileAvatar: '',
   profileCover: '',
+  profileAvatarEffect: 'default',
+  profileCoverEffect: 'default',
+  profileEditDraft: null,
+  profileAvatarDraft: null,
+  profileEffectBusy: false,
   followCounts: {},
   followCountsRequests: {},
   followCountsLoading: new Set(),
@@ -113,7 +133,29 @@ const state = {
   appConfigLoading: false,
   returnPage: 'more',
   communityTab: 'trending',
-  chatsTab: 'directory',
+  chatsTab: 'conversations',
+  chatQuery: '',
+  chatFilter: 'all',
+  chatInboxLoaded: false,
+  chatInboxLoading: false,
+  chatInboxError: '',
+  chatInboxRequest: 0,
+  chatInboxUid: '',
+  chatPeople: [],
+  chatPeopleLoading: false,
+  chatPeopleError: '',
+  chatPeopleRequest: 0,
+  chatPeopleTimer: null,
+  chatMessagesLoading: false,
+  chatMessagesError: '',
+  chatMessagesRequest: 0,
+  chatSendBusy: false,
+  chatSendRequest: 0,
+  currentConversationId: '',
+  currentChatGroupRequest: 0,
+  groupMembersReturnPage: 'grouproom',
+  groupMembersLoading: false,
+  groupMembersError: '',
   profileTab: 'posts',
   profileFilter: 'watching',
   favoriteFilter: 'الأنمي',
@@ -136,6 +178,7 @@ const state = {
   groupMemberQuery: '',
   inviteQuery: '',
   authUser: null,
+  profileUid: '',
   userRole: 'guest',
   roleReady: false,
   adminAccessPeople: null,
@@ -153,11 +196,16 @@ const state = {
   chatDraft: '',
   chatPickerTab: null,
   chatEmojiCategory: 'recent',
-  chatMuted: new Set(),
-  chatBlocked: new Set(),
   chatBackground: 'pattern',
   recording: false,
   recordingStartedAt: 0,
+  chatRecorder: null,
+  chatRecordConversationId: '',
+  chatRecordShouldSend: false,
+  chatRecordStarting: false,
+  chatRecordRequest: 0,
+  chatRecordStream: null,
+  chatRecordingTimer: null,
   showReactionFor: null,
   toastTimer: null,
   customGroups: [],
@@ -173,8 +221,7 @@ const state = {
   cloudCommentsLoading: new Set(),
   followedUids: new Set(),
   comments: {},
-  reactionByPost: {},
-  chatHistory: {}
+  reactionByPost: {}
 };
 const USER_DATA_KEY = 'animeista-user-data-v1';
 const KNOWN_ACCOUNTS_KEY = 'animeista-known-accounts-v1';
@@ -272,9 +319,9 @@ function persistUserData() {
       library: state.library, reviews: state.reviews, savedPosts: [...state.savedPosts],
       savedReels: [...state.savedReels], hiddenPosts: [...state.hiddenPosts],
       registeredEvents: [...state.registeredEvents], invitedMembers: [...state.invitedMembers], mutedUsers: [...state.mutedUsers],
-      profileBio: state.profileBio, profileCover: state.profileCover, appSettings: state.appSettings,
-      chatMuted:[...state.chatMuted], chatBlocked:[...state.chatBlocked], chatBackground:state.chatBackground,
-      chatHistory: state.chatHistory, comments: state.comments, reactionByPost: state.reactionByPost,
+      profileBio: state.profileBio, profileLocation: state.profileLocation, profileCover: state.profileCover, appSettings: state.appSettings,
+      chatBackground:state.chatBackground,
+      comments: state.comments, reactionByPost: state.reactionByPost,
       language: state.language,
       userCollections: Object.fromEntries(Object.entries(userOwnedCollections).map(([name,items])=>[name,items]))
     }));
@@ -296,16 +343,14 @@ function restoreUserData(uid) {
       manga: Array.isArray(data.library.manga) ? data.library.manga : []
     };
     if (typeof data.profileBio === 'string') state.profileBio = data.profileBio;
+    if (typeof data.profileLocation === 'string') state.profileLocation = data.profileLocation;
     if (typeof data.profileCover === 'string') state.profileCover = data.profileCover;
     if (data.appSettings && typeof data.appSettings === 'object') state.appSettings = { ...state.appSettings, ...data.appSettings };
     if (state.appSettings.notifications
       && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) {
       state.appSettings.notifications = false;
     }
-    if (Array.isArray(data.chatMuted)) state.chatMuted = new Set(data.chatMuted);
-    if (Array.isArray(data.chatBlocked)) state.chatBlocked = new Set(data.chatBlocked);
     if (typeof data.chatBackground === 'string') state.chatBackground = data.chatBackground;
-    if (data.chatHistory && typeof data.chatHistory === 'object') state.chatHistory = data.chatHistory;
     if (data.comments && typeof data.comments === 'object') state.comments = data.comments;
     if (data.reactionByPost && typeof data.reactionByPost === 'object') state.reactionByPost = data.reactionByPost;
     if (typeof data.language === 'string') state.language = data.language;
@@ -357,7 +402,15 @@ function resetUserData() {
   state.pendingGroupCreation = null;
   state.groupCreateBusy = false;
   state.profileBio = '';
+  state.profileLocation = '';
+  state.profileBirthDate = '';
+  state.profileAvatar = '';
   state.profileCover = '';
+  state.profileAvatarEffect = 'default';
+  state.profileCoverEffect = 'default';
+  state.profileEditDraft = null;
+  state.profileEffectBusy = false;
+  disposeProfileAvatarDraft();
   state.followCounts = {};
   state.followCountsRequests = {};
   state.followCountsLoading = new Set();
@@ -366,10 +419,42 @@ function resetUserData() {
   state.profileCoverDrag = null;
   state.appSettings = { notifications: false, privateProfile: false, compactMotion: false, lightMode: false };
   state.language = 'English';
-  state.chatMuted = new Set();
-  state.chatBlocked = new Set();
+  clearTimeout(state.chatPeopleTimer);
+  state.chatPeopleTimer = null;
+  state.chatPeopleRequest += 1;
+  state.currentChatGroupRequest += 1;
+  state.chatsTab = 'conversations';
+  state.groupQuery = '';
+  state.memberQuery = '';
+  state.groupMemberQuery = '';
+  state.chatInboxRequest += 1;
+  state.chatMessagesRequest += 1;
+  state.chatSendRequest += 1;
+  cancelChatRecording();
+  state.chatInboxLoaded = false;
+  state.chatInboxLoading = false;
+  state.chatInboxError = '';
+  state.chatInboxUid = '';
+  state.chatQuery = '';
+  state.chatFilter = 'all';
+  state.chatPeople = [];
+  state.chatPeopleLoading = false;
+  state.chatPeopleError = '';
+  state.chatMessagesLoading = false;
+  state.chatMessagesError = '';
+  state.chatSendBusy = false;
+  state.profileUid = '';
+  state.currentConversationId = '';
+  state.currentChat = null;
+  state.currentMessages = [];
+  state.currentGroupData = null;
+  state.currentGroupMessages = [];
+  state.groupMembersReturnPage = 'grouproom';
+  state.groupMembersLoading = false;
+  state.groupMembersError = '';
+  state.chatDraft = '';
+  state.chatPickerTab = null;
   state.chatBackground = 'pattern';
-  state.chatHistory = {};
   state.comments = {};
   state.reactionByPost = {};
 }
@@ -465,9 +550,17 @@ function currentAccountName() {
   return state.authUser?.displayName || state.authUser?.email?.split('@')[0] || 'عضو انميسا';
 }
 function currentAccountAvatar() {
-  return state.authUser?.photoURL || '';
+  return state.profileAvatar || state.authUser?.photoURL || '';
 }
 const PROFILE_COVER_MAX_BYTES = 10 * 1024 * 1024;
+const PROFILE_AVATAR_MAX_BYTES = 10 * 1024 * 1024;
+const PROFILE_AVATAR_MOTION_ITEM = 'profile-avatar-motion';
+const PROFILE_COVER_MOTION_ITEM = 'profile-cover-motion';
+function disposeProfileAvatarDraft() {
+  const objectUrl = state.profileAvatarDraft?.objectUrl || '';
+  if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+  state.profileAvatarDraft = null;
+}
 function disposeProfileCoverDraft() {
   const objectUrl = state.profileCoverDraft?.objectUrl || '';
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
@@ -475,14 +568,29 @@ function disposeProfileCoverDraft() {
   state.profileCoverDrag = null;
 }
 function beginEditProfile() {
+  disposeProfileAvatarDraft();
   disposeProfileCoverDraft();
+  state.profileEditDraft = {
+    displayName: state.authUser?.displayName || '',
+    bio: state.profileBio || '',
+    location: state.profileLocation || '',
+    birthDate: state.profileBirthDate || ''
+  };
+  state.profileAvatarDraft = {
+    file: null,
+    objectUrl: currentAccountAvatar(),
+    clear: false,
+    effect: state.profileAvatarEffect === 'animated' ? 'animated' : 'default'
+  };
   state.profileCoverDraft = {
     file: null,
     objectUrl: state.profileCover || '',
     image: null,
     zoom: 1,
     x: 0.5,
-    y: 0.5
+    y: 0.5,
+    clear: false,
+    effect: state.profileCoverEffect === 'animated' ? 'animated' : 'default'
   };
   setModal('edit-profile');
 }
@@ -525,8 +633,15 @@ function profileFollowCount(uid, field) {
   const value = counts[field];
   return Number.isInteger(value) && value >= 0 ? String(value) : '—';
 }
+async function waitForProfileDraftImage(draft, label) {
+  if (!draft?.file) return null;
+  if (draft.error) throw new Error(`تعذر فتح ${label} المحددة؛ اختر صورة أخرى.`);
+  if (draft.image?.naturalWidth && draft.image?.naturalHeight) return draft.image;
+  if (draft.imagePromise) return draft.imagePromise;
+  throw new Error(`جارٍ تجهيز ${label}؛ انتظر لحظة ثم حاول الحفظ مجددًا.`);
+}
 async function createProfileCoverBlob(draft) {
-  const image = draft?.image;
+  const image = await waitForProfileDraftImage(draft, 'صورة الغلاف');
   if (!draft?.file || !image?.naturalWidth || !image?.naturalHeight) {
     throw new Error('تعذر تجهيز صورة الغلاف؛ اختر صورة أخرى وحاول مجددًا.');
   }
@@ -549,6 +664,78 @@ async function createProfileCoverBlob(draft) {
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('تعذر إنشاء صورة الغلاف.')), 'image/jpeg', 0.9);
   });
 }
+async function createProfileAvatarBlob(draft) {
+  const image = await waitForProfileDraftImage(draft, 'الصورة الشخصية');
+  if (!draft?.file || !image?.naturalWidth || !image?.naturalHeight) {
+    throw new Error('تعذر تجهيز الصورة الشخصية؛ اختر صورة أخرى وحاول مجددًا.');
+  }
+  const side = Math.min(image.naturalWidth, image.naturalHeight);
+  const sourceX = (image.naturalWidth - side) / 2;
+  const sourceY = (image.naturalHeight - side) / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new Error('تعذر معالجة الصورة على هذا الجهاز.');
+  context.fillStyle = '#17191d';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, sourceX, sourceY, side, side, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('تعذر إنشاء الصورة الشخصية.')), 'image/jpeg', 0.9);
+  });
+}
+async function uploadProfileImage(kind, draft, uid) {
+  if (!draft?.file) return '';
+  const blob = kind === 'avatar' ? await createProfileAvatarBlob(draft) : await createProfileCoverBlob(draft);
+  let randomPart = '';
+  try { randomPart = globalThis.crypto?.randomUUID?.() || ''; } catch { /* fall back below */ }
+  const suffix = `${Date.now()}-${String(randomPart || Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const path = `profiles/${uid}/${kind}-${suffix}.jpg`;
+  const { data, error } = await supabase.storage.from('anmessa-files').upload(path, blob, {
+    contentType: 'image/jpeg',
+    cacheControl: '3600',
+    upsert: false
+  });
+  if (error) throw error;
+  const uploadedPath = String(data?.path || '');
+  if (uploadedPath !== path) throw new Error(`لم يؤكد Supabase رفع ${kind === 'avatar' ? 'الصورة الشخصية' : 'الغلاف'}.`);
+  return `supabase-storage://anmessa-files/${uploadedPath}`;
+}
+function selectProfileAvatarFile(file) {
+  if (!file || state.profileCoverBusy || state.modal?.type !== 'edit-profile') return;
+  if (!file.type.startsWith('image/')) return toast('اختر ملف صورة صالحًا.');
+  if (file.size >= PROFILE_AVATAR_MAX_BYTES) return toast('يجب أن يكون حجم الصورة الشخصية أقل من 10 ميغابايت.');
+  const draft = state.profileAvatarDraft;
+  if (!draft) return;
+  if (draft.objectUrl.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
+  const objectUrl = URL.createObjectURL(file);
+  Object.assign(draft, { file, objectUrl, image: null, imagePromise: null, clear: false, error: false });
+  const preview = document.getElementById('profile-avatar-preview');
+  if (!preview) return;
+  preview.classList.toggle('is-animated', draft.effect === 'animated');
+  preview.classList.add('has-image');
+  preview.innerHTML = `<img id="profile-avatar-preview-image" src="${esc(objectUrl)}" alt="معاينة الصورة الشخصية">`;
+  const status = document.getElementById('profile-avatar-status');
+  if (status) status.textContent = 'هذه الصورة ستظهر في معاينة الملف الشخصي بعد الحفظ.';
+  const image = new Image();
+  draft.imagePromise = new Promise((resolve, reject) => {
+    image.onload = () => {
+      if (state.profileAvatarDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      draft.image = image;
+      resolve(image);
+    };
+    image.onerror = () => {
+      if (state.profileAvatarDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      draft.error = true;
+      if (status) status.textContent = 'تعذر فتح هذه الصورة؛ جرّب صيغة صورة أخرى.';
+      toast('تعذر فتح الصورة المحددة؛ جرّب صورة أخرى.');
+      reject(new Error('تعذر فتح الصورة الشخصية المحددة.'));
+    };
+  });
+  draft.imagePromise.catch(() => {});
+  image.src = objectUrl;
+  refreshProfileEditLivePreview();
+}
 function selectProfileCoverFile(file) {
   if (!file || state.profileCoverBusy || state.modal?.type !== 'edit-profile') return;
   if (!file.type.startsWith('image/')) return toast('اختر ملف صورة صالحًا.');
@@ -557,10 +744,11 @@ function selectProfileCoverFile(file) {
   if (!draft) return;
   if (draft.objectUrl.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
   const objectUrl = URL.createObjectURL(file);
-  Object.assign(draft, { file, objectUrl, image: null, zoom: 1, x: 0.5, y: 0.5, error: false });
+  Object.assign(draft, { file, objectUrl, image: null, imagePromise: null, zoom: 1, x: 0.5, y: 0.5, clear: false, error: false });
   const editor = document.getElementById('profile-cover-preview');
   if (!editor) return;
   editor.classList.add('has-image', 'is-adjustable');
+  editor.classList.toggle('is-animated', draft.effect === 'animated');
   editor.querySelector('.profile-cover-preview-empty')?.remove();
   editor.querySelector('.profile-cover-crop-hint')?.removeAttribute('hidden');
   let previewImage = document.getElementById('profile-cover-preview-image');
@@ -582,19 +770,25 @@ function selectProfileCoverFile(file) {
   const status = document.getElementById('profile-cover-status');
   if (status) status.textContent = 'اسحب الصورة داخل الإطار لتحريك القص، واستخدم شريط التقريب لضبطه.';
   const image = new Image();
-  image.onload = () => {
-    if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return;
-    draft.image = image;
-    updateProfileCoverPreview();
-  };
-  image.onerror = () => {
-    if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return;
-    draft.error = true;
-    const message = document.getElementById('profile-cover-status');
-    if (message) message.textContent = 'تعذر فتح هذه الصورة؛ جرّب صيغة صورة أخرى.';
-    toast('تعذر فتح الصورة المحددة؛ جرّب صورة أخرى.');
-  };
+  draft.imagePromise = new Promise((resolve, reject) => {
+    image.onload = () => {
+      if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      draft.image = image;
+      updateProfileCoverPreview();
+      resolve(image);
+    };
+    image.onerror = () => {
+      if (state.profileCoverDraft !== draft || draft.objectUrl !== objectUrl) return reject(new Error('تم استبدال الصورة المحددة.'));
+      draft.error = true;
+      const message = document.getElementById('profile-cover-status');
+      if (message) message.textContent = 'تعذر فتح هذه الصورة؛ جرّب صيغة صورة أخرى.';
+      toast('تعذر فتح الصورة المحددة؛ جرّب صورة أخرى.');
+      reject(new Error('تعذر فتح صورة الغلاف المحددة.'));
+    };
+  });
+  draft.imagePromise.catch(() => {});
   image.src = objectUrl;
+  refreshProfileEditLivePreview();
 }
 function canAccessAdminPanel() {
   if (!state.authUser || !state.roleReady) return false;
@@ -646,7 +840,7 @@ const groups = [];
 const chats = [];
 const chatGroups = [];
 const groupMembers = [];
-const userOwnedCollections = { groups, chats, chatGroups, groupMembers };
+const userOwnedCollections = { groups };
 const defaultUserCollections = Object.fromEntries(Object.keys(userOwnedCollections).map(name => [name, []]));
 function replaceUserCollection(target, items) {
   if (!Array.isArray(items)) return;
@@ -654,6 +848,9 @@ function replaceUserCollection(target, items) {
 }
 function resetUserCollections() {
   for (const [name, items] of Object.entries(userOwnedCollections)) replaceUserCollection(items, defaultUserCollections[name]);
+  chats.splice(0);
+  chatGroups.splice(0);
+  groupMembers.splice(0);
 }
 const members = [];
 const moreLists = {
@@ -887,17 +1084,72 @@ function communityPage() {
 function groupCard(group, index) {
   return `<button class="directory-card" data-action="open-group" data-index="${index}" data-group-id="${esc(group.id || group.name)}"><div class="directory-banner">${groupArtwork(group)}</div><div class="directory-info"><span class="directory-name">${esc(group.name)}</span><span class="directory-sub"><span>${esc(group.title || group.description || '')}</span></span></div></button>`;
 }
+function chatListHeader(kind) {
+  const source = kind === 'group' ? chatGroups : chats;
+  const unread = source.reduce((total, chat) => total + (Number(chat.unread) || 0), 0);
+  const title = kind === 'group' ? 'مجموعات الدردشة' : 'صندوق الرسائل';
+  const subtitle = kind === 'group'
+    ? `${source.length} مجموعة${unread ? ` · ${unread} رسالة غير مقروءة` : ''}`
+    : `${source.length} محادثة${unread ? ` · ${unread} رسالة غير مقروءة` : ''}`;
+  return `<div class="chat-inbox-heading"><div><span class="chat-inbox-kicker">مساحتك للتواصل</span><h1>${title}</h1><p>${subtitle}</p></div><span class="chat-inbox-count">${source.length}</span></div>`;
+}
+function chatListControls() {
+  const source = state.chatsTab === 'groups' ? chatGroups : chats;
+  const filterCounts = {
+    all: source.length,
+    unread: source.filter(chat => chat.unread > 0).length,
+    pinned: source.filter(chat => chat.pinned).length
+  };
+  const filters = [['all','الكل'],['unread','غير مقروءة'],['pinned','المثبتة']];
+  return `<div class="chat-inbox-controls"><label class="chat-inbox-search">${icon('search')}<input type="search" data-bind="chat-search" value="${esc(state.chatQuery)}" placeholder="ابحث في المحادثات..." aria-label="ابحث في المحادثات" autocomplete="off" enterkeyhint="search"><button type="button" class="chat-search-clear ${state.chatQuery?'visible':''}" data-action="chat-search-clear" aria-label="مسح البحث">×</button></label><div class="chat-filter-row" role="group" aria-label="تصفية المحادثات">${filters.map(([id,label])=>`<button type="button" class="chat-filter-chip ${state.chatFilter===id?'active':''}" data-action="chat-filter" data-filter="${id}" aria-pressed="${state.chatFilter===id}">${label}<span>${filterCounts[id]}</span></button>`).join('')}</div></div>`;
+}
+function chatListContent(kind) {
+  const groupMode = kind === 'group';
+  const source = groupMode ? chatGroups : chats;
+  const term = normalizeSearchText(state.chatQuery);
+  const filtered = source.filter(chat => {
+    const matchesTerm = !term || normalizeSearchText(`${chat.name} ${chat.preview} ${chat.description}`).includes(term);
+    const matchesFilter = state.chatFilter === 'unread' ? chat.unread > 0 : state.chatFilter === 'pinned' ? chat.pinned : true;
+    return matchesTerm && matchesFilter;
+  }).slice().sort((first, second) => Number(second.pinned) - Number(first.pinned)
+    || (new Date(second.lastMessageAt || 0).getTime() || 0) - (new Date(first.lastMessageAt || 0).getTime() || 0));
+  if (state.userRole === 'guest') {
+    return `<div class="chat-inbox-feedback" role="status"><span class="chat-feedback-icon">${icon('shield')}</span><strong>المراسلة متاحة للأعضاء</strong><p>سجّل بحساب عضو لاستخدام صندوق الرسائل.</p></div>`;
+  }
+  if (state.chatInboxError) {
+    return `<div class="chat-inbox-feedback is-error" role="alert"><span class="chat-feedback-icon">${icon('refresh')}</span><strong>تعذر تحميل صندوق الرسائل</strong><p>تحقق من الاتصال ثم أعد المحاولة.</p><button type="button" data-action="chat-inbox-retry">إعادة المحاولة</button></div>`;
+  }
+  if (state.chatInboxLoading && !state.chatInboxLoaded) {
+    return `<div class="chat-inbox-loading" role="status"><span class="chat-loading-spinner"></span><strong>جار تحميل المحادثات…</strong><i></i><i></i><i></i></div>`;
+  }
+  if (!source.length) {
+    return groupMode
+      ? `<div class="chat-inbox-feedback"><span class="chat-feedback-icon">${icon('users')}</span><strong>لا توجد مجموعات دردشة بعد</strong><p>انضم إلى مجموعة عامة لتبدأ المحادثة مع أعضائها.</p><button type="button" data-action="chats-tab" data-tab="directory">استكشف المجموعات</button></div>`
+      : `<div class="chat-inbox-feedback"><span class="chat-feedback-icon">${icon('chat')}</span><strong>ابدأ أول محادثة</strong><p>ابحث عن عضو عام وأرسل له رسالة خاصة.</p><button type="button" data-action="new-chat">محادثة جديدة</button></div>`;
+  }
+  if (!filtered.length) {
+    return `<div class="chat-inbox-feedback compact" role="status"><span class="chat-feedback-icon">${icon('search')}</span><strong>لا توجد نتائج مطابقة</strong><p>${state.chatFilter==='unread'?'لا توجد رسائل غير مقروءة هنا.':state.chatFilter==='pinned'?'لا توجد محادثات مثبتة.':'جرّب اسمًا أو كلمة مختلفة.'}</p>${state.chatQuery?'<button type="button" data-action="chat-search-clear">مسح البحث</button>':''}</div>`;
+  }
+  const rows = filtered.map(chat => {
+    const index = source.indexOf(chat);
+    const action = groupMode ? 'open-group-room' : 'open-chat';
+    const preview = chat.preview || (chat.kind === 'group' ? 'ابدأ محادثة المجموعة' : 'ابدأ المحادثة');
+    const unread = chat.unread > 0;
+    return `<button type="button" class="chat-row ${unread?'has-unread':''} ${chat.pinned?'is-pinned':''}" data-action="${action}" data-index="${index}" aria-label="افتح ${esc(chat.name)}${unread?`, ${chat.unread} غير مقروءة`:''}">${avatar(chat.img,chat.name,'chat-avatar')}<div class="chat-content"><div class="chat-title">${esc(chat.name)}${groupMode?` <span class="member-pill">${chat.members?`${esc(chat.members)} `:''}${icon('users')}</span>`:''}</div><div class="chat-preview ${unread?'unread-preview':''}">${chat.blocked?'تم حظر جهة الاتصال':chat.blockedByOther?'لا يمكن إرسال الرسائل إلى هذا الحساب':esc(preview)}</div></div><div class="chat-row-meta"><time class="chat-time ${unread?'unread':''}" datetime="${esc(chat.lastMessageAt||'')}">${esc(chat.time||'')}</time>${chat.muted?`<span class="chat-muted-indicator" aria-label="الإشعارات مكتومة">${icon('bell')}</span>`:''}${chat.pinned?`<span class="pin" aria-label="محادثة مثبتة">${icon('pin')}</span>`:''}</div>${unread?`<span class="chat-unread" aria-label="${chat.unread} رسائل غير مقروءة">${chat.unread>99?'99+':chat.unread}</span>`:''}</button>`;
+  }).join('');
+  return `<div class="chat-list-items ${groupMode?'group-message-list':'conversations-list'}" id="chat-list-results" aria-live="polite">${rows}</div>`;
+}
 function conversationsList() {
-  const rows = chats.map((chat,index) => `<button class="chat-row" data-action="open-chat" data-index="${index}">${avatar(chat.img,chat.name,'chat-avatar')}<div class="chat-content"><div class="chat-title">${esc(chat.name)}${chat.verified ? ' <span style="color:#f2263d">✿</span>' : ''}</div><div class="chat-preview">${chat.voice ? `${icon('mic')} ` : ''}${esc(chat.handle || '')}</div></div><div class="chat-time ${chat.green ? 'unread' : ''}">${esc(chat.time || '')}${chat.pinned ? `<div class="pin">⌖</div>` : ''}</div>${chat.unread ? `<span class="chat-unread">${chat.unread}</span>` : ''}</button>`).join('');
-  return `<div class="conversations-list">${rows || emptyState('لا توجد محادثات بعد.')}</div>`;
+  return `<section class="chat-inbox-list">${chatListHeader('direct')}${chatListControls()}<div class="chat-list-content" id="chat-list-content">${chatListContent('direct')}</div></section>`;
 }
 function groupChatsList() {
-  const rows = chatGroups.map((group,index) => `<button class="chat-row" data-action="open-group-room" data-index="${index}">${avatar(group.img,group.name,'chat-avatar')}<div class="chat-content"><div class="chat-title">${esc(group.name)} <span class="member-pill">${group.members || group.count ? `${esc(group.members || group.count)} ` : ''}${icon('users')}</span></div><div class="chat-preview">${esc(group.title || group.description || '')}</div></div><div class="chat-time">${esc(group.time || '')}${group.pinned ? `<div class="pin">⌖</div>` : ''}</div>${group.unread ? `<span class="chat-unread">${group.unread}</span>` : ''}</button>`).join('');
-  return `<div class="group-message-list">${rows || emptyState('لا توجد مجموعات دردشة بعد.')}</div>`;
+  return `<section class="chat-inbox-list">${chatListHeader('group')}${chatListControls()}<div class="chat-list-content" id="chat-list-content">${chatListContent('group')}</div></section>`;
 }
 function chatsPage() {
+  const directUnread = chats.reduce((total, chat) => total + (Number(chat.unread) || 0), 0);
+  const groupUnread = chatGroups.reduce((total, chat) => total + (Number(chat.unread) || 0), 0);
   const tabData = [
-    ['directory','users',''], ['conversations','chat','المحادثات'], ['groups','users','مجموعات الدردشة']
+    ['directory','users','',0], ['conversations','chat','المحادثات',directUnread], ['groups','users','مجموعات الدردشة',groupUnread]
   ];
   let content = '';
   if (state.chatsTab === 'directory') {
@@ -906,7 +1158,12 @@ function chatsPage() {
     content = `<div class="chat-top-tools"><label class="chat-search">${icon('search')}<input type="search" data-bind="group-search" value="${esc(state.groupQuery)}" placeholder="بحث عن مجموعة..." aria-label="بحث عن مجموعة" autocomplete="off" enterkeyhint="search"></label><button class="globe-pill" data-action="language" aria-label="اللغة">${icon('chevronDown')}${icon('globe')}</button></div><div class="group-list">${filtered.length ? filtered.map((group, index) => groupCard(group, index)).join('') : `<div class="empty-state"><p>لا توجد مجموعات مطابقة</p></div>`}</div>`;
   } else if (state.chatsTab === 'conversations') content = conversationsList();
   else content = groupChatsList();
-  return `<div class="chats-page"><div class="chat-top-tabs">${tabData.map(([id,ico,label]) => `<button class="chat-tab ${state.chatsTab === id ? 'active' : ''}" data-action="chats-tab" data-tab="${id}">${icon(ico)}${label ? `<span>${label}</span>` : ''}</button>`).join('')}<button class="chat-tab rules-shortcut" data-action="rules" aria-label="قوانين المحادثات">${icon('shieldCheck')}</button></div>${content}<button class="chat-fab" data-action="${state.chatsTab === 'conversations' ? 'new-chat' : 'create-group'}" aria-label="${state.chatsTab === 'conversations' ? 'محادثة جديدة' : 'إنشاء مجموعة'}">${icon(state.chatsTab === 'conversations' ? 'user' : 'users')}</button></div>`;
+  const fabAction = state.chatsTab === 'conversations' ? 'new-chat' : 'create-group';
+  const fabLabel = state.chatsTab === 'conversations' ? 'محادثة جديدة' : 'إنشاء مجموعة';
+  const floatingAction = state.roleReady && state.userRole !== 'guest'
+    ? `<button type="button" class="chat-fab" data-action="${fabAction}" aria-label="${fabLabel}">${icon(state.chatsTab === 'conversations' ? 'user' : 'users')}</button>`
+    : '';
+  return `<div class="chats-page"><div class="chat-top-tabs">${tabData.map(([id,ico,label,badge]) => `<button class="chat-tab ${state.chatsTab === id ? 'active' : ''}" data-action="chats-tab" data-tab="${id}" aria-current="${state.chatsTab===id?'page':'false'}">${icon(ico)}${label ? `<span>${label}</span>` : ''}${badge?`<span class="badge">${badge>99?'99+':badge}</span>`:''}</button>`).join('')}<button class="chat-tab rules-shortcut" data-action="rules" aria-label="قوانين المحادثات">${icon('shieldCheck')}</button></div>${content}${floatingAction}</div>`;
 }
 
 function publishedVideoPosts() {
@@ -1053,21 +1310,24 @@ const profileTabs = [
 function profileTop(isPublic) {
   const target = isPublic
     ? (state.targetUser || { name: 'عضو انميسا', handle: '', avatar: '' })
-    : { name: currentAccountName(), handle: '', avatar: currentAccountAvatar(), cover: state.profileCover, uid: state.authUser?.uid || '' };
+    : { name: currentAccountName(), handle: '', avatar: currentAccountAvatar(), cover: state.profileCover, bio: state.profileBio, location: state.profileLocation, avatarEffect: state.profileAvatarEffect, coverEffect: state.profileCoverEffect, uid: state.authUser?.uid || '' };
   const name = target.name || 'عضو انميسا';
   const handle = isPublic ? (target.handle || '') : '';
   const bio = isPublic ? (target.bio || '') : (state.profileBio || '');
+  const location = isPublic ? (target.location || '') : (state.profileLocation || '');
+  const avatarEffect = target.avatarEffect === 'animated' ? 'is-animated' : '';
+  const coverEffect = target.coverEffect === 'animated' ? 'is-animated' : '';
   const coverButtons = `<div class="cover-actions"><button data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button data-action="more-item" data-title="الإحصائيات" aria-label="الإحصائيات">${icon('stats')}</button><button data-action="profile-options" aria-label="خيارات الملف الشخصي">${icon('more')}</button></div>`;
   const countUid = isPublic ? target.uid : state.authUser?.uid;
   const followingCount = profileFollowCount(countUid, 'following');
   const followersCount = profileFollowCount(countUid, 'followers');
   const counters = `<button type="button" class="profile-counter" data-action="open-follow-list" data-kind="following" aria-label="${isPublic ? 'عرض قائمة الحسابات التي يتابعها' : 'عرض قائمة الحسابات التي أتابعها'}"><strong>${esc(followingCount)}</strong><small>${isPublic?'يتابع':'أتابع'}</small></button><button type="button" class="profile-counter" data-action="open-follow-list" data-kind="followers" aria-label="عرض قائمة المتابعين"><strong>${esc(followersCount)}</strong><small>المتابعون</small></button>`;
-  const publicActions = `<div class="external-actions"><button class="follow-main" data-action="follow" data-user="${esc(name)}" data-uid="${esc(target.uid || '')}">${icon('following')}<span>${state.followed.has(name) || (target.uid && state.followedUids.has(target.uid)) ? 'إلغاء المتابعة' : 'متابعة'}</span></button><button class="external-icon" data-action="toggle-user-notifications" data-user="${esc(name)}" aria-label="${state.mutedUsers.has(name)?'تفعيل الإشعارات':'كتم الإشعارات'}" aria-pressed="${state.mutedUsers.has(name)}">${icon('bell')}</button><button class="external-icon" data-action="open-profile-chat" data-user="${esc(name)}" aria-label="مراسلة">${icon('chat')}</button><button class="external-icon gift" data-action="more-item" data-title="متجر العناصر" aria-label="إرسال هدية">🎁</button></div>${target.followsYou ? '<div class="follow-note">يتابعك</div>' : ''}`;
+  const publicActions = `<div class="external-actions"><button class="follow-main" data-action="follow" data-user="${esc(name)}" data-uid="${esc(target.uid || '')}">${icon('following')}<span>${state.followed.has(name) || (target.uid && state.followedUids.has(target.uid)) ? 'إلغاء المتابعة' : 'متابعة'}</span></button><button class="external-icon" data-action="toggle-user-notifications" data-user="${esc(name)}" aria-label="${state.mutedUsers.has(name)?'تفعيل الإشعارات':'كتم الإشعارات'}" aria-pressed="${state.mutedUsers.has(name)}">${icon('bell')}</button><button class="external-icon" data-action="open-profile-chat" data-user="${esc(name)}" data-uid="${esc(target.uid || '')}" aria-label="مراسلة">${icon('chat')}</button><button class="external-icon gift" data-action="more-item" data-title="متجر العناصر" aria-label="إرسال هدية">🎁</button></div>${target.followsYou ? '<div class="follow-note">يتابعك</div>' : ''}`;
   const bioCard = isPublic
     ? `<div class="profile-bio-card"><div class="profile-bio-title">نبذة</div><div class="profile-bio-line">${icon('info')} <span>${esc(bio || 'لا توجد نبذة بعد.')}</span></div></div>`
     : `<div class="profile-bio-card"><div class="profile-bio-title">نبذة عني</div><div class="profile-bio-line">${icon('info')} <span>${esc(state.profileBio || 'أضف نبذة قصيرة عنك من تعديل الملف الشخصي.')}</span></div></div>`;
-  return `<div class="profile-cover">${target.cover ? `<img src="${ASSET(target.cover)}" alt="غلاف الملف الشخصي">` : ''}${coverButtons}</div>
-    <div class="profile-main-info"><h1>${esc(name)}</h1>${handle ? `<div class="handle" dir="ltr">${esc(handle)}</div>` : ''}${bio ? `<div class="bio">${esc(bio).replace(/\n/g,'<br>')}</div>` : ''}</div>
+  return `<div class="profile-cover-wrap"><div class="profile-cover ${coverEffect}">${target.cover ? `<img src="${ASSET(target.cover)}" alt="غلاف الملف الشخصي">` : ''}${coverButtons}</div><div class="profile-avatar-badge ${avatarEffect}">${avatar(target.avatar || '', `${name} — الصورة الشخصية`, 'profile-header-avatar')}</div></div>
+    <div class="profile-main-info"><h1>${esc(name)}</h1>${handle ? `<div class="handle" dir="ltr">${esc(handle)}</div>` : ''}${location ? `<div class="profile-location">${icon('globe')}<span>${esc(location)}</span></div>` : ''}${bio ? `<div class="bio">${esc(bio).replace(/\n/g,'<br>')}</div>` : ''}</div>
     <div class="profile-counters">${counters}</div>
     ${isPublic ? publicActions : `<div class="profile-actions"><button data-action="more-item" data-title="التزيين والديكور">${icon('image')} التزيين والديكور</button><button data-action="edit-profile">${icon('user')} تعديل الملف الشخصي</button><button class="wide" data-action="settings">${icon('settings')} إعدادات الحساب</button></div>`}
     ${bioCard}`;
@@ -1182,21 +1442,29 @@ const chatEmojiSets = {
   objects: ['⌚','📱','💻','⌨️','🖥️','📷','📸','💡','🔦','📚','📖','✏️','🖊️','📝','📎','🔒','🔑','🎁','🪄','💎','💌'],
   symbols: ['❤️','🧡','💛','💚','💙','💜','🖤','🤍','💔','❣️','💕','💞','💖','💗','💘','💝','✅','☑️','⭐','⚠️','❌','❗','❓','💯']
 };
+function chatHandleLabel(chat) {
+  const rawHandle = String(chat?.userHandle || chat?.handle || '').trim();
+  if (!rawHandle) return '';
+  return rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
+}
 function chatMessageHtml(message) {
   let body = '';
   if (message.sticker) {
     body = `<img class="chat-message-sticker" src="${ASSET(message.sticker)}" alt="ملصق" loading="lazy">`;
+  } else if (message.mediaURL && message.mediaType === 'video') {
+    body = `<video class="chat-message-media" src="${esc(message.mediaURL)}" controls playsinline preload="metadata"></video>`;
+  } else if (message.mediaURL && message.mediaType === 'voice') {
+    body = `<audio class="chat-message-audio" src="${esc(message.mediaURL)}" controls preload="metadata" aria-label="رسالة صوتية"></audio>`;
   } else if (message.mediaURL) {
-    body = message.mediaType === 'video'
-      ? `<video class="chat-message-media" src="${esc(message.mediaURL)}" controls playsinline></video>`
-      : `<img class="chat-message-media" src="${esc(message.mediaURL)}" alt="${esc(message.fileName || 'مرفق')}" loading="lazy">`;
+    body = `<img class="chat-message-media" src="${esc(message.mediaURL)}" alt="${esc(message.fileName || 'مرفق')}" loading="lazy">`;
   } else if (message.voice) {
-    body = `<div class="chat-voice-message"><span class="voice-play">${icon('play')}</span><span class="voice-wave">${Array.from({length:19},(_,i)=>`<i style="height:${8+(i*11%19)}px"></i>`).join('')}</span>${message.duration ? `<span class="voice-duration">0:${String(message.duration).padStart(2,'0')}</span>` : ''}</div>`;
+    body = `<span class="chat-message-unavailable">تعذر تحميل الرسالة الصوتية.</span>`;
   } else {
     body = `<span>${esc(message.text || '')}</span>`;
   }
+  const sender = !message.mine && state.page === 'grouproom' ? `<strong class="chat-sender-name">${esc(message.name || 'عضو انميسا')}</strong>` : '';
   const time = message.time || '';
-  return `<div class="chat-bubble ${message.mine ? 'mine' : ''} ${message.sticker || message.mediaURL ? 'media-bubble' : ''}">${body}<div class="chat-message-time">${esc(time)}${message.mine ? ' <span aria-label="تم الإرسال">✓✓</span>' : ''}</div></div>`;
+  return `<div class="chat-bubble ${message.mine ? 'mine' : ''} ${message.sticker || message.mediaURL ? 'media-bubble' : ''}">${sender}${body}<div class="chat-message-time"><time datetime="${esc(message.createdAt || '')}">${esc(time)}</time>${message.mine ? ' <span aria-label="تم الإرسال">✓✓</span>' : ''}</div></div>`;
 }
 function chatEmojiGrid(emojis) {
   return `<div class="chat-emoji-grid">${emojis.map(emoji=>`<button type="button" class="chat-emoji" data-action="chat-insert-emoji" data-emoji="${esc(emoji)}" aria-label="${esc(emoji)}">${emoji}</button>`).join('')}</div>`;
@@ -1213,8 +1481,8 @@ function chatEmojiPicker() {
 function chatStickerPicker() {
   const whiteBoy = ['chat-sticker-white-1','chat-sticker-white-2','chat-sticker-white-3','chat-sticker-white-4'];
   const hijabi = ['chat-sticker-hijabi-1','chat-sticker-hijabi-2','chat-sticker-hijabi-3','chat-sticker-hijabi-4'];
-  const stickers = (items, pack) => `<div class="chat-sticker-grid">${items.map(sticker=>`<button type="button" class="chat-sticker" data-action="chat-send-sticker" data-sticker="${sticker}" aria-label="إرسال ملصق">${avatar(sticker,'ملصق','chat-sticker-img')}</button>`).join('')}</div>`;
-  return `<div class="chat-sticker-content"><div class="chat-sticker-scroll"><section class="sticker-pack"><h3>White Boy <span class="sticker-pack-check">${icon('checkCircle')}</span></h3>${stickers(whiteBoy,'white')}</section><section class="sticker-pack"><h3><span class="sticker-coin">25 <b>🪙</b></span>Hijabi Girl</h3>${stickers(hijabi,'hijabi')}</section></div></div>`;
+  const stickers = items => `<div class="chat-sticker-grid">${items.map(sticker=>`<button type="button" class="chat-sticker" data-action="chat-send-sticker" data-sticker="${sticker}" aria-label="إرسال ملصق">${avatar(sticker,'ملصق','chat-sticker-img')}</button>`).join('')}</div>`;
+  return `<div class="chat-sticker-content"><div class="chat-sticker-scroll"><section class="sticker-pack"><h3>White Boy <span class="sticker-pack-check">${icon('checkCircle')}</span></h3>${stickers(whiteBoy)}</section><section class="sticker-pack"><h3>Hijabi Girl</h3>${stickers(hijabi)}</section></div></div>`;
 }
 function chatAttachmentPicker() {
   const options = [
@@ -1227,42 +1495,53 @@ function chatPickerPanel() {
   const content = tab === 'attachments' ? chatAttachmentPicker() : tab === 'stickers' ? chatStickerPicker() : chatEmojiPicker();
   return `<section class="chat-picker-panel picker-${tab}" aria-label="لوحة ${tab==='attachments'?'المرفقات':tab==='stickers'?'الملصقات':'الإيموجي'}"><div class="chat-picker-handle"></div><div class="chat-picker-tabs" role="tablist" aria-label="نوع المحتوى"><button type="button" role="tab" class="chat-picker-tab ${tab==='stickers'?'active':''}" data-action="chat-picker-tab" data-tab="stickers" aria-label="الملصقات">${icon('sticker')}</button><button type="button" role="tab" class="chat-picker-tab ${tab==='emoji'?'active':''}" data-action="chat-picker-tab" data-tab="emoji" aria-label="الإيموجي">${icon('smile')}</button><button type="button" role="tab" class="chat-picker-tab ${tab==='attachments'?'active':''}" data-action="chat-picker-tab" data-tab="attachments" aria-label="المرفقات">${icon('paperclip')}</button></div><div class="chat-picker-body">${content}</div></section>`;
 }
+function chatMessageContent(messages) {
+  if (state.chatMessagesError) {
+    return `<div class="chat-load-state is-error" role="alert"><strong>تعذر تحميل الرسائل</strong><p>تحقق من الاتصال وجرّب مرة أخرى.</p><button type="button" data-action="chat-messages-retry">إعادة المحاولة</button></div>`;
+  }
+  if (state.chatMessagesLoading && !messages.length) {
+    return `<div class="chat-load-state" role="status"><span class="chat-loading-spinner"></span><strong>جار تحميل الرسائل…</strong></div>`;
+  }
+  if (messages.length) return messages.map(chatMessageHtml).join('');
+  return `<div class="chat-empty-card" role="status"><svg viewBox="0 0 80 72" aria-hidden="true"><path d="M13 7h39a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H31L12 63v-9a10 10 0 0 1-9-10V17A10 10 0 0 1 13 7Z"/><path d="M49 16h13a11 11 0 0 1 11 11v28a9 9 0 0 1-9 9H44l-9-6h19a10 10 0 0 0 10-10V30"/></svg><span>لا توجد رسائل</span></div>`;
+}
+function canSendCurrentMessage(conversation) {
+  if (!state.roleReady || state.userRole === 'guest' || state.chatSendBusy || !conversation || conversation.canSend === false) return false;
+  if (state.page === 'chatroom' && (conversation.blocked || conversation.blockedByOther)) return false;
+  if (state.page === 'grouproom' && conversation.staffOnly && !['owner','admin','moderator'].includes(conversation.role)) return false;
+  return true;
+}
+function chatComposeMarkup(formName, label, conversation) {
+  const canSend = canSendCurrentMessage(conversation);
+  const busy = state.chatSendBusy;
+  const isRecording = state.recording || state.chatRecordStarting;
+  const canCompose = canSend && !isRecording;
+  const recordLabel = state.chatRecordStarting ? 'إلغاء طلب التسجيل' : state.recording ? 'إيقاف وإرسال التسجيل الصوتي' : 'تسجيل رسالة صوتية';
+  const recordingStatus = state.chatRecordStarting ? 'جار طلب إذن الميكروفون…' : 'جار تسجيل الصوت · اضغط لإيقافه وإرساله';
+  const sendStatus = busy && !state.chatDraft.trim() ? '<span class="chat-send-status" role="status" aria-live="polite">جار إرسال الرسالة…</span>' : '';
+  return `<form class="chat-compose ${state.chatDraft?'has-draft':''} ${busy?'is-sending':''} ${isRecording?'is-recording':''}" data-form="${formName}" aria-busy="${busy}">${isRecording?`<span class="chat-recording-status" role="status" aria-live="polite">${recordingStatus}</span>`:''}${sendStatus}<button type="button" class="chat-round-button chat-voice-button ${state.recording?'recording':''}" data-action="chat-record" aria-label="${recordLabel}" ${busy || (!canSend && !isRecording)?'disabled':''}>${icon('mic')}</button><button type="submit" class="chat-round-button chat-send-button" aria-label="${busy?'جار الإرسال':'إرسال الرسالة'}" ${canCompose && state.chatDraft.trim()?'':'disabled'}>${busy?'<span class="chat-send-spinner"></span>':icon('send')}</button><div class="chat-input-shell"><input class="chat-message-input" name="message" maxlength="4000" value="${esc(state.chatDraft)}" placeholder="${canCompose?'رسالة...':isRecording?'أوقف التسجيل لإرسال رسالة نصية':'المراسلة غير متاحة في هذه المحادثة'}" autocomplete="off" aria-label="${label}" ${canCompose?'':'disabled'}><button type="button" class="chat-emoji-toggle" data-action="chat-picker-toggle" data-tab="emoji" aria-label="فتح الإيموجي" ${canCompose?'':'disabled'}>${icon('smile')}</button></div><button type="button" class="chat-round-button chat-attach-button" data-action="chat-picker-toggle" data-tab="attachments" aria-label="إرفاق ملف" ${canCompose?'':'disabled'}>${icon('paperclip')}</button></form>`;
+}
 function chatroomPage() {
   const chat = state.currentChat || chats[0];
   if (!chat) return `<div class="chatroom-page"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><strong>المحادثة</strong></header>${emptyState('لا توجد محادثة محددة.')}</div>`;
-  const userHandle = chat.userHandle || (String(chat.handle || '').startsWith('@') ? chat.handle : '');
-  const content = state.currentMessages.length
-    ? state.currentMessages.map(chatMessageHtml).join('')
-    : `<div class="chat-empty-card" role="status"><svg viewBox="0 0 80 72" aria-hidden="true"><path d="M13 7h39a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H31L12 63v-9a10 10 0 0 1-9-10V17A10 10 0 0 1 13 7Z"/><path d="M49 16h13a11 11 0 0 1 11 11v28a9 9 0 0 1-9 9H44l-9-6h19a10 10 0 0 0 10-10V30"/></svg><span>لا توجد رسائل</span></div>`;
-  return `<div class="chatroom-page ${state.chatPickerTab?'has-picker':''} ${state.recording?'is-recording':''}" data-background="${esc(state.chatBackground)}"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="public-profile" data-user="${esc(chat.name || '')}" aria-label="الملف الشخصي">${avatar(chat.img,chat.name,'avatar')}</button><button type="button" class="chat-head-identity" data-action="public-profile" data-user="${esc(chat.name || '')}"><strong>${esc(chat.name || 'عضو انميسا')}</strong>${userHandle ? `<span dir="ltr">${esc(userHandle)}</span>` : ''}</button><button type="button" class="chat-head-action chat-head-menu" data-action="chat-options" aria-label="خيارات المحادثة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div><form class="chat-compose ${state.chatDraft?'has-draft':''}" data-form="chat"><button type="button" class="chat-round-button chat-voice-button ${state.recording?'recording':''}" data-action="chat-record" aria-label="${state.recording?'إيقاف التسجيل':'تسجيل رسالة صوتية'}">${icon('mic')}</button><button type="submit" class="chat-round-button chat-send-button" aria-label="إرسال الرسالة">${icon('send')}</button><div class="chat-input-shell"><input class="chat-message-input" name="message" value="${esc(state.chatDraft)}" placeholder="رسالة..." autocomplete="off" aria-label="رسالة"><button type="button" class="chat-emoji-toggle" data-action="chat-picker-toggle" data-tab="emoji" aria-label="فتح الإيموجي">${icon('smile')}</button></div><button type="button" class="chat-round-button chat-attach-button" data-action="chat-picker-toggle" data-tab="attachments" aria-label="إرفاق ملف">${icon('paperclip')}</button></form>${state.chatPickerTab?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" tabindex="-1" aria-hidden="true"></div>`;
+  const content = chatMessageContent(activeConversationMessages());
+  const handle = chatHandleLabel(chat);
+  const identitySubtitle = handle || (chat.blocked ? 'أنت حظرت هذا الحساب' : chat.blockedByOther ? 'لا يمكن استقبال رسائل جديدة من هذا الحساب' : 'محادثة خاصة');
+  return `<div class="chatroom-page ${state.chatPickerTab?'has-picker':''} ${state.recording||state.chatRecordStarting?'is-recording':''}" data-background="${esc(state.chatBackground)}"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="public-profile" data-uid="${esc(chat.targetUid || '')}" data-user="${esc(chat.name || '')}" aria-label="الملف الشخصي">${avatar(chat.img,chat.name,'avatar')}</button><button type="button" class="chat-head-identity" data-action="public-profile" data-uid="${esc(chat.targetUid || '')}" data-user="${esc(chat.name || '')}"><strong>${esc(chat.name || 'عضو انميسا')}</strong><span class="${handle ? 'chat-head-handle' : 'chat-head-status'}" ${handle ? 'dir="ltr"' : ''}>${esc(identitySubtitle)}</span></button><button type="button" class="chat-head-action chat-head-menu" data-action="chat-options" aria-label="خيارات المحادثة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div>${chatComposeMarkup('chat','رسالة',chat)}${state.chatPickerTab && canSendCurrentMessage(chat) && !state.recording && !state.chatRecordStarting?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" accept="image/*,video/mp4,video/webm" tabindex="-1" aria-hidden="true"></div>`;
 }
 
-function activeConversationMessages() {
-  return state.page === 'grouproom' ? state.currentGroupMessages : state.currentMessages;
-}
-function appendConversationMessage(message) {
-  const messages = activeConversationMessages();
-  messages.push(message);
-  const key = state.page === 'grouproom'
-    ? `group:${state.currentGroupData?.id || state.currentGroupData?.name || 'default'}`
-    : `chat:${state.currentChat?.name || 'default'}`;
-  state.chatHistory[key] = messages.filter(item=>!item.mediaURL).slice(-300);
-  persistUserData();
-}
 function groupRoomPage() {
   const group = state.currentGroupData || chatGroups[0];
-  if (!group) return `<div class="chatroom-page group-room"><header class="chatroom-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><strong>المجموعات</strong></header>${emptyState('لا توجد مجموعة محددة.')}</div>`;
-  const messages = state.currentGroupMessages || [];
-  const memberCount = group.members || group.count || '';
-  const membersLabel = memberCount ? `${icon('users')} مجموعة ${esc(memberCount)}` : `${icon('users')} مجموعة`;
-  const content = messages.length
-    ? messages.map(chatMessageHtml).join('')
-    : `<div class="chat-empty-card" role="status"><svg viewBox="0 0 80 72" aria-hidden="true"><path d="M13 7h39a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H31L12 63v-9a10 10 0 0 1-9-10V17A10 10 0 0 1 13 7Z"/><path d="M49 16h13a11 11 0 0 1 11 11v28a9 9 0 0 1-9 9H44l-9-6h19a10 10 0 0 0 10-10V30"/></svg><span>لا توجد رسائل</span></div>`;
-  return `<div class="chatroom-page group-room ${state.chatPickerTab?'has-picker':''} ${state.recording?'is-recording':''}" data-background="${esc(group.personalBackground || group.background || 'pattern')}"><header class="chatroom-head group-room-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="group-members" aria-label="أعضاء المجموعة">${avatar(group.img || '',group.name,'avatar')}</button><button type="button" class="chat-head-identity group-head-identity" data-action="group-members"><strong>${esc(group.name || 'مجموعة')}</strong><span>${membersLabel}</span></button><button type="button" class="chat-head-action chat-head-menu" data-action="group-options" aria-label="إعدادات المجموعة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div><form class="chat-compose ${state.chatDraft?'has-draft':''}" data-form="group-chat"><button type="button" class="chat-round-button chat-voice-button ${state.recording?'recording':''}" data-action="chat-record" aria-label="تسجيل رسالة صوتية">${icon('mic')}</button><button type="submit" class="chat-round-button chat-send-button" aria-label="إرسال الرسالة">${icon('send')}</button><div class="chat-input-shell"><input class="chat-message-input" name="message" value="${esc(state.chatDraft)}" placeholder="رسالة..." autocomplete="off" aria-label="رسالة للمجموعة"><button type="button" class="chat-emoji-toggle" data-action="chat-picker-toggle" data-tab="emoji" aria-label="فتح الإيموجي">${icon('smile')}</button></div><button type="button" class="chat-round-button chat-attach-button" data-action="chat-picker-toggle" data-tab="attachments" aria-label="إرفاق ملف">${icon('paperclip')}</button></form>${state.chatPickerTab?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" tabindex="-1" aria-hidden="true"><input class="chat-file-input" type="file" id="group-file-input" accept="image/*" tabindex="-1" aria-hidden="true"></div>`;
+  if (!group) return `<div class="chatroom-page group-room"><header class="chatroom-head"><button class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><strong>المجموعات</strong></header>${emptyState('لا توجد مجموعة محددة.')}</div>`;
+  const memberCount = Number(group.members || group.count || 0);
+  const membersLabel = `${icon('users')} ${memberCount ? `${esc(memberCount)} عضو` : 'مجموعة'}`;
+  const content = chatMessageContent(activeConversationMessages());
+  return `<div class="chatroom-page group-room ${state.chatPickerTab?'has-picker':''} ${state.recording||state.chatRecordStarting?'is-recording':''}" data-background="${esc(group.personalBackground || group.background || 'pattern')}"><header class="chatroom-head group-room-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><button type="button" class="chat-head-avatar" data-action="group-members" aria-label="أعضاء المجموعة">${avatar(group.img || '',group.name,'avatar')}</button><button type="button" class="chat-head-identity group-head-identity" data-action="group-members"><strong>${esc(group.name || 'مجموعة')}</strong><span>${membersLabel}</span></button><button type="button" class="chat-head-action chat-head-menu" data-action="group-options" aria-label="إعدادات المجموعة">${icon('moreVertical')}</button></header><div class="chatroom-scroll" aria-live="polite">${content}</div>${chatComposeMarkup('group-chat','رسالة للمجموعة',group)}${state.chatPickerTab && canSendCurrentMessage(group) && !state.recording && !state.chatRecordStarting?chatPickerPanel():''}<input class="chat-file-input" type="file" id="chat-file-input" accept="image/*,video/mp4,video/webm" tabindex="-1" aria-hidden="true"></div>`;
 }
 
 function groupMemberRow(member,index) {
-  return `<article class="group-member-row"><button type="button" class="group-member-avatar-button" data-action="group-member-profile" data-index="${index}">${avatar(member.img,member.name,'group-member-avatar')}</button><div class="group-member-meta"><strong>${esc(member.name)}</strong><small dir="ltr">${esc(member.handle)}</small></div>${member.role==='admin'?'<span class="group-member-medal" title="مشرف">🏅</span>':''}<button type="button" class="group-member-follow ${member.following?'following':''}" data-action="group-member-follow" data-index="${index}" aria-label="${member.following?'إلغاء المتابعة':'متابعة'}">${member.following?icon('following'):'متابعة'}</button><button type="button" class="group-member-menu" data-action="group-member-options" data-index="${index}" aria-label="خيارات العضو">${icon('moreVertical')}</button></article>`;
+  const isStaff = ['owner','admin','moderator'].includes(member.role);
+  return `<article class="group-member-row"><button type="button" class="group-member-avatar-button" data-action="group-member-profile" data-index="${index}">${avatar(member.img,member.name,'group-member-avatar')}</button><div class="group-member-meta"><strong>${esc(member.name)}</strong><small>${isStaff?'مشرف':'عضو'}</small></div>${isStaff?'<span class="group-member-medal" title="مشرف">🏅</span>':''}</article>`;
 }
 function groupMembersPage() {
   const group = state.currentGroupData || chatGroups[0];
@@ -1271,7 +1550,11 @@ function groupMembersPage() {
   const filtered = groupMembers.map((member,index)=>({member,index})).filter(({member})=>normalizeSearchText(`${member.name} ${member.handle}`).includes(query));
   const owner = filtered.find(({member})=>member.role==='owner');
   const otherMembers = filtered.filter(({member})=>member.role!=='owner');
-  return `<div class="group-members-page"><header class="group-members-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><div class="group-members-heading"><strong>${esc(group.name || 'مجموعة')}</strong><span>أعضاء المجموعة</span></div><button type="button" class="group-invite-button" data-action="group-invite">${icon('plus')}<span>دعوة عضو</span></button></header><div class="group-members-scroll"><label class="group-member-search">${icon('search')}<input data-bind="group-member-search" value="${esc(state.groupMemberQuery)}" placeholder="بحث" aria-label="بحث الأعضاء"></label>${owner?`<div class="group-owner-row"><button type="button" class="group-member-avatar-button" data-action="group-member-profile" data-index="${owner.index}">${avatar(owner.member.img,owner.member.name,'group-member-avatar')}</button><div class="group-member-meta"><strong>${esc(owner.member.name)}</strong><small dir="ltr">${esc(owner.member.handle)}</small><span class="owner-award">🏅</span></div></div>`:''}<div class="group-member-list">${otherMembers.map(({member,index})=>groupMemberRow(member,index)).join('') || `<div class="group-members-empty">${filtered.length ? 'لا يوجد أعضاء في هذه المجموعة بعد.' : 'لا يوجد أعضاء مطابقون'}</div>`}</div></div></div>`;
+  let content = '';
+  if (state.groupMembersLoading) content = '<div class="group-members-empty" role="status">جار تحميل أعضاء المجموعة…</div>';
+  else if (state.groupMembersError) content = `<div class="group-members-empty group-members-error" role="alert">تعذر تحميل الأعضاء.<button type="button" data-action="group-members-retry">إعادة المحاولة</button></div>`;
+  else content = `${owner?`<div class="group-owner-row"><button type="button" class="group-member-avatar-button" data-action="group-member-profile" data-index="${owner.index}">${avatar(owner.member.img,owner.member.name,'group-member-avatar')}</button><div class="group-member-meta"><strong>${esc(owner.member.name)}</strong><small>مالك المجموعة</small><span class="owner-award">🏅</span></div></div>`:''}<div class="group-member-list">${otherMembers.map(({member,index})=>groupMemberRow(member,index)).join('') || `<div class="group-members-empty">${filtered.length ? 'لا يوجد أعضاء آخرون في هذه المجموعة.' : 'لا يوجد أعضاء مطابقون'}</div>`}</div>`;
+  return `<div class="group-members-page"><header class="group-members-head"><button type="button" class="chat-head-action" data-action="profile-back" aria-label="رجوع">${icon('arrow')}</button><div class="group-members-heading"><strong>${esc(group.name || 'مجموعة')}</strong><span>${groupMembers.length} عضوًا</span></div></header><div class="group-members-scroll"><label class="group-member-search"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="7.2"/><path d="m16.2 16.2 5 5"/></svg><input type="search" data-bind="group-member-search" value="${esc(state.groupMemberQuery)}" placeholder="بحث" aria-label="بحث الأعضاء" autocomplete="off"></label>${content}</div></div>`;
 }
 
 
@@ -1351,6 +1634,78 @@ function needsCommunityData() {
   if (['community','reels','profile-detail','public-profile'].includes(state.page)) return true;
   return state.page === 'section' && ['المنشورات المحفوظة','الريلز المحفوظة','المنشورات المخفية','أرشيف المنشورات','الفيديوهات'].includes(state.sectionTitle);
 }
+function applyChatInboxRows(rows) {
+  const directRows = rows.filter(chat => chat.kind === 'direct');
+  const groupRows = rows.filter(chat => chat.kind === 'group');
+  chats.splice(0,chats.length,...directRows);
+  chatGroups.splice(0,chatGroups.length,...groupRows);
+  const current = rows.find(chat => chat.id === state.currentConversationId);
+  if (current && state.page === 'chatroom') state.currentChat = current;
+  if (current && state.page === 'grouproom') state.currentGroupData = { ...state.currentGroupData, ...current };
+}
+let chatMessageRealtimeUnsubscribe = null;
+let chatMessageRealtimeUid = '';
+function disconnectChatRealtime() {
+  chatMessageRealtimeUnsubscribe?.();
+  chatMessageRealtimeUnsubscribe = null;
+  chatMessageRealtimeUid = '';
+}
+function refreshChatInbox({ force = false } = {}) {
+  const uid = state.authUser?.uid || '';
+  if (!uid || !state.roleReady || state.userRole === 'guest') return Promise.resolve([]);
+  if (!force && state.chatInboxUid === uid && state.chatInboxLoading) return Promise.resolve([]);
+  if (!force && state.chatInboxUid === uid && state.chatInboxLoaded && !state.chatInboxError) return Promise.resolve([...chats,...chatGroups]);
+  const requestId = ++state.chatInboxRequest;
+  state.chatInboxUid = uid;
+  state.chatInboxLoading = true;
+  state.chatInboxError = '';
+  if (state.page === 'chats' && !state.chatInboxLoaded) render(false);
+  return loadChatInbox().then(rows => {
+    if (requestId !== state.chatInboxRequest || state.authUser?.uid !== uid) return [];
+    applyChatInboxRows(rows);
+    state.chatInboxLoaded = true;
+    state.chatInboxLoading = false;
+    state.chatInboxError = '';
+    if (state.page === 'chats') render(false);
+    return rows;
+  }).catch(error => {
+    if (requestId !== state.chatInboxRequest || state.authUser?.uid !== uid) return [];
+    state.chatInboxLoaded = true;
+    state.chatInboxLoading = false;
+    state.chatInboxError = error?.code || error?.message || 'unknown-error';
+    console.warn('Could not load Supabase chat inbox:', state.chatInboxError);
+    if (state.page === 'chats') render(false);
+    return [];
+  });
+}
+function connectChatRealtime(uid) {
+  if (!uid || state.userRole === 'guest' || !state.roleReady) {
+    disconnectChatRealtime();
+    return;
+  }
+  if (chatMessageRealtimeUid === uid && chatMessageRealtimeUnsubscribe) return;
+  disconnectChatRealtime();
+  chatMessageRealtimeUid = uid;
+  try {
+    chatMessageRealtimeUnsubscribe = listenForChatMessages(message => {
+      if (state.authUser?.uid !== uid || !message?.conversation_id) return;
+      const conversationId = String(message.conversation_id);
+      const isActiveRoom = conversationId === state.currentConversationId && ['chatroom','grouproom'].includes(state.page);
+      const senderUid = String(message.sender_uid || '');
+      if (!isActiveRoom && senderUid && senderUid !== String(state.profileUid || uid)) {
+        const conversation = [...chats,...chatGroups].find(item => item.id === conversationId);
+        if (conversation && !conversation.muted) {
+          toast(conversation.kind === 'group' ? `رسالة جديدة في ${conversation.name}` : `رسالة جديدة من ${conversation.name}`);
+        }
+      }
+      void refreshChatInbox({ force: true });
+      if (isActiveRoom) void loadCurrentConversationMessages({ quiet: true });
+    });
+  } catch (error) {
+    chatMessageRealtimeUid = '';
+    console.warn('Supabase chat Realtime is unavailable:', error?.code || error?.message);
+  }
+}
 function render(resetScroll = true) {
   const screen = document.getElementById('screen');
   const previousScroll = screen.scrollTop;
@@ -1380,6 +1735,9 @@ function render(resetScroll = true) {
   if (followCountUid) ensureFollowCounts(followCountUid);
   if (state.page === 'admin') void mountAdminPanel(state.userRole);
   if (state.page === 'more' && canViewAdminAccessDirectory()) void loadAdminAccessDirectory();
+  if (state.authUser && state.roleReady && state.page === 'chats' && state.userRole !== 'guest' && !state.chatInboxLoaded && !state.chatInboxLoading) {
+    void refreshChatInbox();
+  }
   if (state.authUser && state.walletStatus === 'idle') {
     const uid = state.authUser.uid;
     state.walletStatus = 'loading';
@@ -1467,6 +1825,7 @@ function render(resetScroll = true) {
   }
 }
 function navigate(page) {
+  if (['chatroom','grouproom'].includes(state.page) && !['chatroom','grouproom'].includes(page)) cancelChatRecording();
   if (page === 'community') state.cloudPostsLoaded = false;
   if (page === 'more') state.page = 'more';
   else state.page = page;
@@ -1501,6 +1860,7 @@ function openFollowList(kind) {
   render(true);
 }
 function openPublicProfile(name) {
+  if (['chatroom','grouproom'].includes(state.page)) cancelChatRecording();
   const requestedName = String(name || '').trim();
   if (requestedName === currentAccountName()) return openOwnProfile();
   state.returnPage = state.page;
@@ -1525,9 +1885,10 @@ function openPublicProfile(name) {
 }
 
 function openPublicProfileByUid(uid, { incoming = false } = {}) {
+  if (['chatroom','grouproom'].includes(state.page)) cancelChatRecording();
   const targetUid = String(uid || '').trim();
   if (!targetUid) return toast('رابط الملف الشخصي غير صالح.');
-  if (targetUid === state.authUser?.uid) return openOwnProfile();
+  if (targetUid === (state.profileUid || state.authUser?.uid)) return openOwnProfile();
   const viewerUid = state.authUser?.uid;
   void loadPublicProfile(targetUid).then(profile => {
     if (state.authUser?.uid !== viewerUid) return;
@@ -1547,6 +1908,8 @@ function openPublicProfileByUid(uid, { incoming = false } = {}) {
   });
 }
 function backFromDetail() {
+  const returningFromGroupMembers = state.page === 'group-members';
+  if (['chatroom','grouproom'].includes(state.page)) cancelChatRecording();
   if (state.page === 'follow-list') clearFollowList();
   if (state.page === 'admin') {
     state.remoteCatalogLoaded = false;
@@ -1555,14 +1918,21 @@ function backFromDetail() {
     state.appConfigLoading = false;
   }
   if (state.page === 'chatroom' || state.page === 'grouproom') state.page = 'chats';
-  else if (state.page === 'group-members') state.page = 'grouproom';
-  else if (state.page === 'rules') state.page = 'chats';
+  else if (state.page === 'group-members') {
+    state.page = state.groupMembersReturnPage || 'grouproom';
+    state.groupMembersReturnPage = 'grouproom';
+  } else if (state.page === 'rules') state.page = 'chats';
   else state.page = state.returnPage || 'more';
   state.modal = null;
   render(true);
+  if (returningFromGroupMembers && state.page === 'grouproom') void loadCurrentConversationMessages({ quiet: true });
 }
 function setModal(type, data = {}) {
-  if (state.modal?.type === 'edit-profile' && type !== 'edit-profile') disposeProfileCoverDraft();
+  if (state.modal?.type === 'edit-profile' && type !== 'edit-profile') {
+    disposeProfileAvatarDraft();
+    disposeProfileCoverDraft();
+    state.profileEditDraft = null;
+  }
   state.modal = { type, ...data };
   renderModal();
 }
@@ -1573,8 +1943,21 @@ function focusSearchInput(selector) {
 }
 function closeModal() {
   if (state.profileCoverBusy && state.modal?.type === 'edit-profile') return;
+  if (state.profileEffectBusy && state.modal?.type === 'profile-effect-purchase-confirm') return;
+  if (state.modal?.type === 'members' && state.modal.mode === 'new-chat') {
+    clearTimeout(state.chatPeopleTimer);
+    state.chatPeopleTimer = null;
+    state.chatPeopleRequest += 1;
+    state.chatPeople = [];
+    state.chatPeopleLoading = false;
+    state.chatPeopleError = '';
+  }
   const wasEditingProfile = state.modal?.type === 'edit-profile';
-  if (wasEditingProfile) disposeProfileCoverDraft();
+  if (wasEditingProfile) {
+    disposeProfileAvatarDraft();
+    disposeProfileCoverDraft();
+    state.profileEditDraft = null;
+  }
   state.modal = null;
   renderModal();
   if (wasEditingProfile) render(false);
@@ -2106,23 +2489,135 @@ function selectComposerLink(type, id) {
   refreshComposerLinkPicker();
   void loadComposerLinkResults();
 }
-function profileCoverEditorMarkup() {
-  const draft = state.profileCoverDraft || { objectUrl: state.profileCover || '', file: null, zoom: 1 };
+function profileEffectOptionsMarkup(kind, draft, itemId, fallbackCost) {
+  const owned = state.purchasedItems.has(itemId);
+  const catalogCost = getManagedStoreItems().find(item => item.id === itemId)?.cost;
+  const cost = Number.isSafeInteger(catalogCost) && catalogCost >= 0 ? catalogCost : fallbackCost;
+  const activeEffect = draft?.effect === 'animated' ? 'animated' : 'default';
+  const disabled = state.profileEffectBusy || state.profileCoverBusy ? 'disabled' : '';
+  return `<div class="profile-effect-options" role="group" aria-label="تأثير ${kind === 'avatar' ? 'الصورة الشخصية' : 'الغلاف'}">
+    <button type="button" class="profile-effect-choice ${activeEffect === 'default' ? 'active' : ''}" data-action="profile-effect" data-kind="${kind}" data-effect="default" aria-pressed="${activeEffect === 'default'}" ${disabled}>افتراضي</button>
+    <button type="button" class="profile-effect-choice ${activeEffect === 'animated' ? 'active' : ''}" data-action="profile-effect" data-kind="${kind}" data-effect="animated" aria-pressed="${activeEffect === 'animated'}" ${disabled}><span>متحركة</span><small>${owned ? 'مملوكة ✓' : `${cost} 🪙`}</small></button>
+  </div><small class="profile-effect-note">${owned ? 'التأثير المتحرك مملوك ويمكن تشغيله أو إيقافه بلا تكلفة.' : `يتطلب الشراء من متجر العناصر (${cost} عملة)؛ اختيار «متحركة» هنا لا يخصم أي عملات.`}</small>`;
+}
+function profileAvatarEditorMarkup() {
+  const draft = state.profileAvatarDraft || { objectUrl: currentAccountAvatar(), effect: state.profileAvatarEffect, clear: false };
   const hasImage = Boolean(draft.objectUrl);
+  const imageMarkup = hasImage
+    ? `<img id="profile-avatar-preview-image" src="${esc(draft.objectUrl)}" alt="معاينة الصورة الشخصية">`
+    : `<span class="profile-avatar-preview-empty">${icon('user')}</span>`;
+  const status = draft.file
+    ? 'ستظهر هذه الصورة الشخصية بعد حفظ التغييرات.'
+    : draft.clear ? 'ستُستعاد صورة Google الافتراضية.' : 'اختر صورة لمعاينتها قبل الحفظ.';
+  return `<div class="profile-avatar-editor">
+    <input class="chat-file-input" type="file" id="profile-avatar-input" accept="image/*" tabindex="-1" aria-hidden="true">
+    <div class="profile-avatar-preview ${draft.effect === 'animated' ? 'is-animated' : ''} ${hasImage ? 'has-image' : ''}" id="profile-avatar-preview">${imageMarkup}</div>
+    <div class="profile-avatar-editor-actions"><button type="button" class="profile-cover-choose" data-action="profile-avatar-choose">${icon('image')}<span>${draft.file ? 'اختيار صورة أخرى' : 'اختيار صورة شخصية'}</span></button><button type="button" class="profile-image-reset" data-action="profile-avatar-reset">استعادة صورة Google</button></div>
+    <small class="profile-avatar-status" id="profile-avatar-status" role="status">${status}</small>
+    ${profileEffectOptionsMarkup('avatar', draft, PROFILE_AVATAR_MOTION_ITEM, 50)}
+    <p class="profile-cover-crop-help">ستُقص الصورة إلى إطار دائري في معاينة الملف الشخصي.</p>
+  </div>`;
+}
+function profileCoverEditorMarkup() {
+  const draft = state.profileCoverDraft || { objectUrl: state.profileCover || '', file: null, zoom: 1, effect: state.profileCoverEffect, clear: false };
+  const hasImage = Boolean(draft.objectUrl) && !draft.clear;
   const canAdjust = Boolean(draft.file);
   const status = canAdjust
     ? 'اسحب الصورة داخل الإطار لتحريك القص، واستخدم شريط التقريب لضبطه.'
-    : hasImage ? 'اختر صورة جديدة من الهاتف لمعاينة الغلاف وضبط القص.' : 'اختر صورة من الهاتف لتظهر هنا معاينة الغلاف.';
+    : hasImage ? 'اختر صورة جديدة لمعاينة الغلاف وضبط القص.' : 'اختر صورة من الهاتف لتظهر هنا معاينة الغلاف.';
   const previewImage = hasImage
     ? `<img id="profile-cover-preview-image" class="${canAdjust?'profile-cover-crop-image':''}" src="${esc(draft.objectUrl)}" alt="معاينة غلاف الملف الشخصي" draggable="false">`
     : `<div class="profile-cover-preview-empty">${icon('background')}<span>معاينة غلاف الملف الشخصي</span></div>`;
   return `<div class="profile-cover-editor">
     <input class="chat-file-input" type="file" id="profile-cover-input" accept="image/*" tabindex="-1" aria-hidden="true">
-    <div class="profile-cover-preview ${hasImage?'has-image':''} ${canAdjust?'is-adjustable':''}" id="profile-cover-preview">${previewImage}<span class="profile-cover-crop-hint" ${canAdjust?'':'hidden'}>اسحب الصورة لتحريكها</span></div>
-    <div class="profile-cover-editor-actions"><button type="button" class="profile-cover-choose" data-action="profile-cover-choose">${icon('image')}<span>${hasImage?'اختيار صورة أخرى من الهاتف':'اختيار صورة من الهاتف'}</span></button><small id="profile-cover-status" role="status">${status}</small></div>
+    <div class="profile-cover-preview ${hasImage?'has-image':''} ${canAdjust?'is-adjustable':''} ${draft.effect === 'animated' ? 'is-animated' : ''}" id="profile-cover-preview">${previewImage}<span class="profile-cover-crop-hint" ${canAdjust?'':'hidden'}>اسحب الصورة لتحريكها</span></div>
+    <div class="profile-cover-editor-actions"><button type="button" class="profile-cover-choose" data-action="profile-cover-choose">${icon('image')}<span>${hasImage?'اختيار صورة أخرى من الهاتف':'اختيار صورة من الهاتف'}</span></button><button type="button" class="profile-image-reset" data-action="profile-cover-reset">إزالة الغلاف</button><small id="profile-cover-status" role="status">${draft.clear ? 'سيُحذف الغلاف الحالي عند الحفظ.' : status}</small></div>
     <label class="profile-cover-zoom-label" for="profile-cover-zoom"><span>ضبط التقريب</span><input type="range" id="profile-cover-zoom" data-bind="profile-cover-zoom" min="1" max="3" step="0.01" value="${Number(draft.zoom) || 1}" aria-label="تقريب صورة الغلاف" ${canAdjust?'':'disabled'}></label>
-    <p class="profile-cover-crop-help">حرّك الصورة داخل الإطار لاختيار الجزء الظاهر. سيتم حفظ القصّ كما يظهر في المعاينة.</p>
+    ${profileEffectOptionsMarkup('cover', draft, PROFILE_COVER_MOTION_ITEM, 100)}
+    <p class="profile-cover-crop-help">اسحب الصورة داخل الإطار لاختيار الجزء الظاهر. ستعاين القص قبل حفظه.</p>
   </div>`;
+}
+function profileEditLivePreviewMarkup() {
+  const edit = state.profileEditDraft || {};
+  const avatarDraft = state.profileAvatarDraft || { objectUrl: currentAccountAvatar(), effect: state.profileAvatarEffect };
+  const coverDraft = state.profileCoverDraft || { objectUrl: state.profileCover, effect: state.profileCoverEffect };
+  const avatarUrl = avatarDraft.objectUrl || '';
+  const coverUrl = coverDraft.clear ? '' : coverDraft.objectUrl || '';
+  const avatarEffect = avatarDraft.effect === 'animated' ? 'is-animated' : '';
+  const coverEffect = coverDraft.effect === 'animated' ? 'is-animated' : '';
+  return `<section id="profile-edit-live-preview" class="profile-edit-live-preview" aria-label="معاينة الملف الشخصي قبل الحفظ">
+    <div class="profile-edit-live-cover ${coverEffect}" id="profile-edit-live-cover">${coverUrl ? `<img src="${esc(coverUrl)}" alt="معاينة الغلاف">` : `<span>${icon('background')} غلاف افتراضي</span>`}</div>
+    <div class="profile-edit-live-avatar ${avatarEffect}" id="profile-edit-live-avatar">${avatarUrl ? `<img src="${esc(avatarUrl)}" alt="معاينة الصورة الشخصية">` : `<span>${icon('user')}</span>`}</div>
+    <div class="profile-edit-live-copy"><strong id="profile-edit-live-name">${esc(edit.displayName || 'اسمك الظاهر')}</strong><p id="profile-edit-live-bio">${esc(edit.bio || 'ستظهر نبذتك هنا.')}</p><small id="profile-edit-live-location">${edit.location ? `${icon('globe')} ${esc(edit.location)}` : 'الموقع اختياري'}</small></div>
+    <span class="profile-edit-preview-caption">معاينة مباشرة — لن تُحفظ حتى تضغط «حفظ التغييرات»</span>
+  </section>`;
+}
+function refreshProfileEditLivePreview() {
+  const preview = document.getElementById('profile-edit-live-preview');
+  if (!preview) return;
+  preview.outerHTML = profileEditLivePreviewMarkup();
+}
+async function chooseProfileEffect(kind, effect) {
+  if (state.modal?.type !== 'edit-profile' || state.profileCoverBusy || state.profileEffectBusy) return;
+  const isAvatar = kind === 'avatar';
+  if (!isAvatar && kind !== 'cover') return;
+  const draft = isAvatar ? state.profileAvatarDraft : state.profileCoverDraft;
+  if (!draft || !['default','animated'].includes(effect)) return;
+  if (effect === 'animated') {
+    if (state.walletStatus !== 'ready') {
+      return toast(state.walletStatus === 'error'
+        ? 'تعذر التحقق من ملكية التأثير الآن؛ أعد المحاولة من المحفظة أولًا.'
+        : 'جار التحقق من ملكية التأثير؛ حاول بعد لحظة.');
+    }
+    const itemId = isAvatar ? PROFILE_AVATAR_MOTION_ITEM : PROFILE_COVER_MOTION_ITEM;
+    if (!state.purchasedItems.has(itemId)) {
+      const fallbackCost = isAvatar ? 50 : 100;
+      const catalogCost = getManagedStoreItems().find(item => item.id === itemId)?.cost;
+      const cost = Number.isSafeInteger(catalogCost) && catalogCost >= 0 ? catalogCost : fallbackCost;
+      return toast(`هذا التأثير غير مملوك. اشتره يدويًا من متجر العناصر مقابل ${cost} عملة؛ اختيار «متحركة» لا يخصم أي رصيد.`);
+    }
+  }
+  draft.effect = effect;
+  renderModal();
+  refreshProfileEditLivePreview();
+}
+function newChatPeopleMarkup() {
+  const query = String(state.memberQuery || '').trim();
+  if (normalizeSearchText(query).length < 2) return '<p class="member-empty">ابحث باسم عضو عام لبدء محادثة (حرفان على الأقل).</p>';
+  if (state.chatPeopleLoading) return '<p class="member-empty" role="status">جار البحث عن الأعضاء…</p>';
+  if (state.chatPeopleError) return `<div class="member-empty chat-search-error" role="alert">تعذر البحث الآن.<button type="button" data-action="new-chat-search-retry">إعادة المحاولة</button></div>`;
+  if (!state.chatPeople.length) return '<p class="member-empty">لم نعثر على عضو عام بهذا الاسم.</p>';
+  return state.chatPeople.map(person => `<div class="member-row">${avatar(person.avatar,person.name,'avatar')}<div class="member-info"><strong>${esc(person.name)}</strong><small>ملف عام</small></div><button type="button" class="follow-btn" data-action="start-member-chat" data-uid="${esc(person.uid)}">مراسلة</button></div>`).join('');
+}
+function updateNewChatPeopleMarkup() {
+  const list = document.querySelector('#modal-root .member-list');
+  if (list && state.modal?.type === 'members' && state.modal.mode === 'new-chat') list.innerHTML = newChatPeopleMarkup();
+}
+function searchNewChatPeople(value) {
+  clearTimeout(state.chatPeopleTimer);
+  const requestId = ++state.chatPeopleRequest;
+  const query = String(value || '').trim();
+  state.chatPeople = [];
+  state.chatPeopleError = '';
+  state.chatPeopleLoading = normalizeSearchText(query).length >= 2;
+  updateNewChatPeopleMarkup();
+  if (!state.chatPeopleLoading) return;
+  state.chatPeopleTimer = setTimeout(async () => {
+    try {
+      const people = await searchChatProfiles(query);
+      if (requestId !== state.chatPeopleRequest || state.modal?.type !== 'members' || state.modal.mode !== 'new-chat') return;
+      state.chatPeople = people;
+      state.chatPeopleLoading = false;
+      state.chatPeopleError = '';
+    } catch (error) {
+      if (requestId !== state.chatPeopleRequest || state.modal?.type !== 'members' || state.modal.mode !== 'new-chat') return;
+      state.chatPeople = [];
+      state.chatPeopleLoading = false;
+      state.chatPeopleError = error?.code || error?.message || 'unknown-error';
+      console.warn('Could not search public chat profiles:', state.chatPeopleError);
+    }
+    updateNewChatPeopleMarkup();
+  },230);
 }
 function renderModal() {
   const root = document.getElementById('modal-root');
@@ -2169,9 +2664,43 @@ function renderModal() {
       ? `<button type="button" class="detail-secondary" data-action="open-managed-link" data-url="${esc(managedUrl)}">فتح الرابط الخارجي</button>`
       : '';
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet detail-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${esc(item.type||item.kind||'تفاصيل')}</span><button class="sheet-close" data-action="close-modal">×</button></div>${image ? `<img src="${ASSET(image)}" alt="${esc(item.title||item.name)}">` : ''}<h3>${esc(item.title||item.name)}</h3>${subtitle ? `<p class="sheet-subtitle">${esc(subtitle)}</p>` : ''}${citation ? `<p class="sheet-subtitle">${esc(citation)}</p>` : ''}${description ? `<p>${esc(description)}</p>` : ''}<div class="detail-actions"><button class="detail-primary" data-action="toggle-favorite">${isFavorite(item)?'إزالة من المفضلة':'إضافة إلى المفضلة'}</button>${['anime','manga'].includes(item.kind)?`<button class="detail-secondary" data-action="add-to-library">${inLibrary?'موجود في قائمتك ✓':'إضافة إلى قائمتي'}</button>`:''}${externalLink}</div><small class="detail-key">${esc(key)}</small></section></div>`;
+  } else if (type === 'profile-effect-purchase-confirm') {
+    const itemId = String(state.modal.itemId || '');
+    const item = [PROFILE_AVATAR_MOTION_ITEM, PROFILE_COVER_MOTION_ITEM].includes(itemId)
+      ? getManagedStoreItems().find(entry => entry.id === itemId)
+      : null;
+    const label = itemId === PROFILE_AVATAR_MOTION_ITEM ? 'تأثير متحرك للصورة الشخصية' : 'تأثير متحرك لغلاف الملف';
+    if (!item) {
+      html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet" data-stop><div class="sheet-handle"></div><h2>التأثير غير متاح</h2><p>تعذر العثور على هذا العنصر في متجر العناصر. لم يتم خصم أي عملات.</p><div class="chat-confirm-actions"><button type="button" data-action="close-modal">إغلاق</button></div></section></div>`;
+    } else {
+      const cost = item.cost;
+      const balance = state.walletStatus === 'ready' ? state.coins : null;
+      const insufficient = balance !== null && balance < cost;
+      const disabled = state.profileEffectBusy || state.walletStatus !== 'ready' || insufficient;
+      const balanceNote = balance === null
+        ? state.walletStatus === 'error' ? 'تعذر تحميل رصيد المحفظة؛ ألغِ النافذة وأعد المحاولة من المتجر.' : 'جار التحقق من رصيد المحفظة…'
+        : insufficient
+          ? `رصيدك الحالي ${new Intl.NumberFormat('en-US').format(balance)} عملة؛ تحتاج ${new Intl.NumberFormat('en-US').format(cost)} عملة.`
+          : `الرصيد بعد الشراء: ${new Intl.NumberFormat('en-US').format(balance - cost)} عملة.`;
+      html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet profile-purchase-confirm" data-stop><div class="sheet-handle"></div><h2>تأكيد شراء التأثير</h2><p><strong>${esc(item.title || label)}</strong><br>شراء لمرة واحدة مقابل <b>${new Intl.NumberFormat('en-US').format(cost)} 🪙</b>. لن تُخصم العملات إلا بعد الضغط على «تأكيد الشراء».</p><small>${esc(balanceNote)}</small><div class="chat-confirm-actions"><button type="button" data-action="close-modal" ${state.profileEffectBusy ? 'disabled' : ''}>إلغاء</button><button type="button" class="confirm-purchase" data-action="confirm-profile-effect-purchase" data-id="${esc(itemId)}" ${disabled ? 'disabled' : ''}>${state.profileEffectBusy ? 'جارٍ الشراء…' : 'تأكيد الشراء'}</button></div></section></div>`;
+    }
   } else if (type === 'edit-profile') {
-    const name = state.authUser?.displayName || '';
-    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet edit-profile-sheet" data-form="edit-profile" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل الملف الشخصي</span><button type="button" class="sheet-close" data-action="close-modal" aria-label="إغلاق تعديل الملف">×</button></div><label class="form-field-label">الاسم الظاهر<input name="displayName" value="${esc(name)}" maxlength="60" required></label><label class="form-field-label">نبذة قصيرة<textarea name="bio" maxlength="180" placeholder="اكتب نبذة عنك">${esc(state.profileBio)}</textarea></label><div class="form-field-label profile-cover-field"><span>غلاف الملف الشخصي</span>${profileCoverEditorMarkup()}</div><button class="detail-primary profile-save-button" type="submit">حفظ التغييرات</button></form></div>`;
+    const edit = state.profileEditDraft || {
+      displayName: state.authUser?.displayName || '', bio: state.profileBio || '',
+      location: state.profileLocation || '', birthDate: state.profileBirthDate || ''
+    };
+    const today = new Date().toISOString().slice(0, 10);
+    html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet edit-profile-sheet" data-form="edit-profile" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل الملف الشخصي</span><button type="button" class="sheet-close" data-action="close-modal" aria-label="إغلاق تعديل الملف">×</button></div>
+      ${profileEditLivePreviewMarkup()}
+      <section class="profile-editor-section"><div class="profile-editor-section-heading"><strong>الصورة الشخصية</strong><small>اختر صورة وعاينها قبل حفظ الملف.</small></div>${profileAvatarEditorMarkup()}</section>
+      <label class="form-field-label">الاسم الظاهر<input id="profile-edit-name" name="displayName" value="${esc(edit.displayName)}" maxlength="60" autocomplete="name" required></label>
+      <label class="form-field-label">النبذة<textarea id="profile-edit-bio" name="bio" maxlength="180" placeholder="اكتب نبذة عنك">${esc(edit.bio)}</textarea></label>
+      <label class="form-field-label">الموقع<input id="profile-edit-location" name="location" value="${esc(edit.location)}" maxlength="120" placeholder="مدينتك أو بلدك"><small class="profile-field-help">سيظهر الموقع للزوار إذا كان ملفك عامًا.</small></label>
+      <label class="form-field-label">تاريخ الميلاد<input id="profile-edit-birth-date" name="birthDate" type="date" min="1900-01-01" max="${today}" value="${esc(edit.birthDate)}"></label>
+      <div class="form-field-label profile-cover-field"><span>صورة الغلاف</span>${profileCoverEditorMarkup()}</div>
+      <button class="detail-primary profile-save-button" type="submit">حفظ التغييرات</button>
+      <p class="profile-birthday-privacy">تاريخ الميلاد خاص ولا يظهر للزوار.</p>
+    </form></div>`;
   } else if (type === 'create-review') {
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="review" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>كتابة مراجعة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><label class="form-field-label">نوع العمل<select name="kind"><option value="anime">أنمي</option><option value="manga">مانجا</option></select></label><label class="form-field-label">اسم العمل<input name="title" maxlength="100" placeholder="اسم الأنمي أو المانجا" required></label><label class="form-field-label">التقييم<select name="rating"><option value="5">٥ نجوم</option><option value="4">٤ نجوم</option><option value="3">٣ نجوم</option><option value="2">نجمتان</option><option value="1">نجمة</option></select></label><label class="form-field-label">مراجعتك<textarea name="review" maxlength="1200" placeholder="اكتب رأيك..." required></textarea></label><button class="detail-primary" type="submit">نشر المراجعة</button></form></div>`;
   } else if (type === 'section-search') {
@@ -2184,9 +2713,9 @@ function renderModal() {
     if (!chat) {
       html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>خيارات المحادثة</span><button class="sheet-close" data-action="close-modal">×</button></div>${emptyState('لا توجد محادثة محددة.')}</section></div>`;
     } else {
-      const handle = chat.userHandle || (String(chat.handle || '').startsWith('@') ? chat.handle : '');
-      const isMuted = state.chatMuted.has(chat.name);
-      const isBlocked = state.chatBlocked.has(chat.name);
+      const handle = chatHandleLabel(chat);
+      const isMuted = chat.muted === true;
+      const isBlocked = chat.blocked === true;
       const common = [
         ...(handle ? [[`نسخ ${handle}`,'copy','chat-copy-handle']] : []),
         [chat.pinned ? 'إلغاء التثبيت' : 'تثبيت','pin','chat-pin'],
@@ -2194,12 +2723,12 @@ function renderModal() {
         ['تعيين خلفية','background','chat-wallpaper']
       ];
       const danger = [
-        [isBlocked ? 'إلغاء الحظر' : 'حظر المستخدم','ban','chat-block'],
+        [isBlocked ? `إلغاء حظر ${handle || 'المستخدم'}` : `حظر ${handle || 'المستخدم'}`,'ban','chat-block'],
         ['حذف محتوى الدردشة','trash','chat-clear'],
         ['حذف جهة التواصل','trash','chat-delete-contact'],
-        ['الإبلاغ عن المستخدم','flag','chat-report']
+        [handle ? `إبلاغ ${handle}` : 'الإبلاغ عن المستخدم','flag','chat-report']
       ];
-      const rows = (items, red=false) => items.map(([label,ico,action])=>`<button type="button" class="chat-option-row ${red?'danger':''}" data-action="${action}">${icon(ico)}<span>${label}</span></button>`).join('');
+      const rows = (items, red=false) => items.map(([label,ico,action])=>`<button type="button" class="chat-option-row ${red?'danger':''}" data-action="${action}">${icon(ico)}<span>${esc(label)}</span></button>`).join('');
       html = `<div class="modal-backdrop chat-options-backdrop" data-action="close-modal"><section class="chat-options-sheet" data-stop><div class="sheet-handle"></div><div class="chat-option-group">${rows(common)}</div><div class="chat-option-group">${rows(danger,true)}</div></section></div>`;
     }
   } else if (type === 'chat-wallpaper') {
@@ -2207,22 +2736,22 @@ function renderModal() {
     html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-wallpaper-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>خلفية المحادثة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><p class="sheet-subtitle">اختر مظهر خلفية المحادثة.</p><div class="chat-wallpaper-choices">${choices.map(([id,label,cls])=>`<button type="button" class="chat-wallpaper-choice ${state.chatBackground===id?'active':''}" data-action="chat-background" data-background="${id}"><span class="${cls}"></span><strong>${label}</strong>${state.chatBackground===id?'<i>✓</i>':''}</button>`).join('')}</div></section></div>`;
   } else if (type === 'chat-confirm') {
     const action = state.modal.operation || 'clear';
+    const handle = chatHandleLabel(state.currentChat);
     const copy = action === 'delete-contact'
-      ? ['حذف جهة التواصل؟','سيتم حذف جهة التواصل من قائمة المحادثات على هذا الجهاز.']
+      ? ['حذف جهة التواصل؟','ستُخفى المحادثة من صندوقك فقط؛ لن تُحذف رسائل الطرف الآخر أو حسابه، ويمكن أن تظهر مجددًا عند بدء مراسلته.']
       : action === 'block'
-        ? ['حظر هذا المستخدم؟','لن تتمكن من استقبال رسائل جديدة منه.']
-        : ['حذف محتوى الدردشة؟','سيتم حذف الرسائل الموجودة في هذه المحادثة.'];
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet" data-stop><div class="sheet-handle"></div><h2>${copy[0]}</h2><p>${copy[1]}</p><div class="chat-confirm-actions"><button type="button" data-action="close-modal">إلغاء</button><button type="button" class="confirm-danger" data-action="chat-confirm-action" data-operation="${action}">تأكيد</button></div></section></div>`;
+        ? [`حظر ${handle || 'هذا المستخدم'}؟`,'لن تتمكن أنت أو هذا المستخدم من إرسال رسائل جديدة في المحادثة.']
+        : ['مسح سجل المحادثة؟','سيُخفى السجل من حسابك فقط ولن تُحذف رسائل الطرف الآخر.'];
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet" data-stop><div class="sheet-handle"></div><h2>${esc(copy[0])}</h2><p>${esc(copy[1])}</p><div class="chat-confirm-actions"><button type="button" data-action="close-modal">إلغاء</button><button type="button" class="confirm-danger" data-action="chat-confirm-action" data-operation="${esc(action)}">تأكيد</button></div></section></div>`;
   } else if (type === 'chat-report') {
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet chat-report-sheet" data-form="chat-report" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>الإبلاغ عن المستخدم</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><p class="sheet-subtitle">اختر سببًا للإبلاغ. ستتم مراجعته من فريق الإشراف.</p>${['رسائل مزعجة','محتوى مسيء','انتحال أو احتيال','سبب آخر'].map((reason,i)=>`<label class="report-reason"><input type="radio" name="reason" value="${reason}" ${i===0?'checked':''}><span>${reason}</span></label>`).join('')}<button type="submit" class="chat-report-submit">إرسال البلاغ</button></form></div>`;
   } else if (type === 'group-options') {
     const group = state.currentGroupData || chatGroups[0];
     if (!group) {
-      html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>إعدادات المجموعة</span><button class="sheet-close" data-action="close-modal">×</button></div>${emptyState('لا توجد مجموعة محددة.')}</section></div>`;
+      html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>خيارات المجموعة</span><button class="sheet-close" data-action="close-modal">×</button></div>${emptyState('لا توجد مجموعة محددة.')}</section></div>`;
     } else {
       const row = (label,ico,action,extra='')=>`<button type="button" class="group-option-row ${extra}" data-action="${action}">${icon(ico)}<span>${label}</span></button>`;
-      const privacy = group.privacy || 'public';
-      html = `<div class="modal-backdrop group-options-backdrop" data-action="close-modal"><section class="group-options-sheet" data-stop><div class="sheet-handle"></div><div class="group-option-card invite-group-card">${row('دعوة عضو','plus','group-invite','invite-action')}</div><div class="group-option-card">${row(group.pinned?'إلغاء التثبيت':'تثبيت','pin','group-toggle-pin',group.pinned?'pinned-action':'')}${row(group.muted?'إلغاء كتم الإشعارات':'كتم الإشعارات','bell','group-toggle-mute')}${row('حذف محتوى الدردشة','trash','group-delete-chat','danger')}</div><div class="group-option-card">${row('تعديل المجموعة','edit','group-edit')}${row('تعيين أيقونة المجموعة','image','group-icon')}${row('تعيين خلفية خاصة','background','group-private-wallpaper')}${row('تعيين خلفية للمجموعة (للجميع)','background','group-public-wallpaper')}${row('حذف رسائل المجموعة','trash','group-delete-messages','danger')}${row('حذف المجموعة','trash','group-delete','danger')}</div><div class="group-option-card group-privacy-card"><button type="button" class="group-permission-row" data-action="group-staff-only"><span class="group-permission-copy">${icon('chat')}<span>إتاحة الإرسال لطاقم المجموعة فقط</span></span><i class="group-switch ${group.staffOnly?'on':''}"><b></b></i></button><div class="group-privacy-title">${icon('eye')}<span>نوع المجموعة</span></div><div class="group-privacy-options"><button type="button" class="privacy-choice ${privacy==='public'?'active':''}" data-action="group-privacy" data-privacy="public"><span class="radio-dot"></span><span>عام</span></button><button type="button" class="privacy-choice ${privacy==='private'?'active':''}" data-action="group-privacy" data-privacy="private"><span class="radio-dot"></span><span>خاص</span></button></div></div><div class="group-option-card">${row('نسخ رابط المجموعة','copy','group-copy-link')}${row('عن المجموعة','info','group-about')}</div></section></div>`;
+      html = `<div class="modal-backdrop group-options-backdrop" data-action="close-modal"><section class="group-options-sheet" data-stop><div class="sheet-handle"></div><div class="group-option-card">${row('عرض أعضاء المجموعة','users','group-members')}${row(group.pinned?'إلغاء تثبيت الدردشة':'تثبيت الدردشة','pin','group-toggle-pin',group.pinned?'pinned-action':'')}${row(group.muted?'إلغاء كتم الإشعارات':'كتم الإشعارات','bell','group-toggle-mute')}</div><div class="group-option-card">${row('مسح سجل الرسائل من حسابك','trash','group-delete-messages','danger')}${row('إخفاء الدردشة من صندوقك','eyeOff','group-delete-chat','danger')}</div><div class="group-option-card">${row('نسخ رابط المجموعة','copy','group-copy-link')}${row('عن المجموعة','info','group-about')}</div></section></div>`;
     }
   } else if (type === 'group-member-options') {
     const index = Number(state.modal.memberIndex) || 0;
@@ -2231,16 +2760,11 @@ function renderModal() {
       ? `<div class="modal-backdrop group-member-options-backdrop" data-action="close-modal"><section class="group-member-options-sheet" data-stop><div class="sheet-handle"></div><div class="group-member-option-card"><button type="button" class="group-member-option-row" data-action="group-member-toggle-role" data-index="${index}">${icon('user')}<span>${member.role==='admin'?'تعيين كعضو':'تعيين كمشرف مجموعة'}</span></button><button type="button" class="group-member-option-row transfer-option" data-action="group-member-transfer" data-index="${index}">${icon('crown')}<span>تسليم إدارة المجموعة</span></button><button type="button" class="group-member-option-row danger" data-action="group-member-remove" data-index="${index}">${icon('refresh')}<span>طرد من المجموعة</span></button></div></section></div>`
       : `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div>${emptyState('لا يوجد عضو محدد.')}</section></div>`;
   } else if (type === 'group-confirm') {
-    const operation = state.modal.operation || 'delete-group';
-    const member = groupMembers[Number(state.modal.memberIndex)] || null;
-    const copy = operation==='delete-group'
-      ? ['حذف المجموعة؟','سيتم حذف المجموعة وقائمة أعضائها من هذا النموذج.']
-      : operation==='remove-member'
-        ? [`${member ? `طرد ${member.name}` : 'طرد العضو'} من المجموعة؟`,'لن يعود بإمكانه الوصول إلى رسائل المجموعة.']
-        : operation==='transfer-group'
-          ? [`${member ? `تسليم إدارة المجموعة إلى ${member.name}` : 'تسليم إدارة المجموعة'}؟`,'سيصبح هذا العضو مالك المجموعة.']
-          : ['حذف رسائل المجموعة؟','سيتم مسح الرسائل من هذه المحادثة.'];
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet" data-stop><div class="sheet-handle"></div><h2>${copy[0]}</h2><p>${copy[1]}</p><div class="chat-confirm-actions"><button type="button" data-action="close-modal">إلغاء</button><button type="button" class="confirm-danger" data-action="group-confirm-action" data-operation="${operation}" data-index="${Number(state.modal.memberIndex)||0}">تأكيد</button></div></section></div>`;
+    const operation = state.modal.operation || 'archive-group';
+    const copy = operation === 'archive-group'
+      ? ['إخفاء دردشة المجموعة؟','ستختفي من صندوقك فقط؛ لن تُحذف المجموعة أو رسائل بقية الأعضاء.']
+      : ['مسح سجل المجموعة من حسابك؟','سيُخفى السجل من حسابك فقط، وستبقى الرسائل متاحة لبقية الأعضاء.'];
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet chat-confirm-sheet" data-stop><div class="sheet-handle"></div><h2>${copy[0]}</h2><p>${copy[1]}</p><div class="chat-confirm-actions"><button type="button" data-action="close-modal">إلغاء</button><button type="button" class="confirm-danger" data-action="group-confirm-action" data-operation="${operation}">تأكيد</button></div></section></div>`;
   } else if (type === 'group-edit') {
     const group = state.currentGroupData || chatGroups[0];
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet group-edit-sheet" data-form="group-edit" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>تعديل المجموعة</span><button type="button" class="sheet-close" data-action="close-modal">×</button></div><label class="group-edit-label">اسم المجموعة<input name="groupName" value="${esc(group.name)}" maxlength="60" required></label><label class="group-edit-label">وصف المجموعة<textarea name="groupDescription" maxlength="400" placeholder="اكتب وصفًا للمجموعة">${esc(group.description||'')}</textarea></label><button type="submit" class="chat-report-submit">حفظ التعديلات</button></form></div>`;
@@ -2269,15 +2793,20 @@ function renderModal() {
     const createDisabled = state.walletStatus !== 'ready' || state.groupCreateBusy;
     html = `<div class="modal-backdrop" data-action="close-modal"><form class="modal-sheet" data-form="create-group" data-stop><div class="sheet-handle"></div><div class="create-cost">تكلفة إنشاء المجموعة: 🪙 20 · رصيدك: ${walletBalanceText()}</div>${walletRetryButton('wallet-modal-retry')}<input class="sheet-input" name="groupName" maxlength="50" placeholder="اسم المجموعة" value="${esc(pending.name || '')}" required><small class="field-hint">الحد الأقصى 50.</small><textarea class="sheet-textarea" name="groupDescription" maxlength="1000" placeholder="وصف قصير (اختياري)...">${esc(pending.description || '')}</textarea><small class="field-hint">الحد الأقصى 1000.</small><textarea class="sheet-textarea" name="keywords" maxlength="500" placeholder="كلمات مفتاحية (اختياري)..." style="min-height:75px"></textarea><small class="field-hint">افصل بين الكلمات باستخدام ، الحد الأقصى 500.</small><button class="primary-btn" type="submit" ${createDisabled?'disabled':''}>${state.groupCreateBusy?'جار إنشاء المجموعة…':'إنشاء مجموعة'}</button></form></div>`;
   } else if (type === 'members') {
+    const isStartingChat = state.modal.mode === 'new-chat';
     const memberTerm=normalizeSearchText(state.memberQuery);
     const filtered = members.map((member,index)=>({member,index})).filter(({member})=>normalizeSearchText(`${member.name} ${member.handle}`).includes(memberTerm));
-    const isStartingChat = state.modal.mode === 'new-chat';
-    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${isStartingChat?'محادثة جديدة':'الأعضاء'}</span><button class="sheet-close" data-action="close-modal">×</button></div><label class="member-search">${icon('search')}<input data-bind="member-search" value="${esc(state.memberQuery)}" placeholder="بحث الأعضاء..."></label><div class="member-list">${filtered.length?filtered.map(({member,index})=>`<div class="member-row">${avatar(member.img,member.name,'avatar')}<div class="member-info"><strong>${esc(member.name)}</strong><small dir="ltr">${esc(member.handle)}</small></div><button class="follow-btn" data-action="${isStartingChat?'start-member-chat':'follow'}" data-index="${index}" data-user="${esc(member.name)}">${isStartingChat?'مراسلة':state.followed.has(member.name)?'متابَع':'متابعة'}</button></div>`).join(''):'<p class="member-empty">لا يوجد أعضاء مطابقون.</p>'}</div></section></div>`;
+    const memberRows = isStartingChat
+      ? newChatPeopleMarkup()
+      : filtered.length ? filtered.map(({member,index})=>`<div class="member-row">${avatar(member.img,member.name,'avatar')}<div class="member-info"><strong>${esc(member.name)}</strong><small dir="ltr">${esc(member.handle)}</small></div><button type="button" class="follow-btn" data-action="follow" data-index="${index}" data-user="${esc(member.name)}">${state.followed.has(member.name)?'متابَع':'متابعة'}</button></div>`).join('')
+        : '<p class="member-empty">لا يوجد أعضاء مطابقون.</p>';
+    html = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${isStartingChat?'محادثة جديدة':'الأعضاء'}</span><button class="sheet-close" data-action="close-modal">×</button></div><label class="member-search">${icon('search')}<input type="search" data-bind="member-search" value="${esc(state.memberQuery)}" placeholder="${isStartingChat?'ابحث باسم عضو عام...':'بحث الأعضاء...'}" aria-label="${isStartingChat?'ابحث باسم عضو عام':'بحث الأعضاء'}" autocomplete="off" enterkeyhint="search"></label><div class="member-list" aria-live="polite">${memberRows}</div></section></div>`;
   } else if (type === 'group-detail') {
     const group = state.currentGroupData || getManagedGroups()[state.currentGroup] || null;
     const memberCount = group?.count || group?.members || '';
+    const isMember = group && chatGroups.some(item => item.groupId === String(group.id || ''));
     html = group
-      ? `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${esc(group.name || 'مجموعة')}</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="directory-banner" style="height:150px;margin:12px 0">${groupArtwork(group)}</div><p class="sheet-subtitle">${esc(group.title || group.description || '')}${memberCount ? ` · ${esc(memberCount)} عضوًا` : ''}</p><div style="display:flex;gap:8px"><button class="primary-btn cyan-btn" data-action="join-group">انضم إلى المجموعة</button><button class="primary-btn" data-action="group-members">الأعضاء ${icon('users')}</button></div></section></div>`
+      ? `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>${esc(group.name || 'مجموعة')}</span><button class="sheet-close" data-action="close-modal">×</button></div><div class="directory-banner" style="height:150px;margin:12px 0">${groupArtwork(group)}</div><p class="sheet-subtitle">${esc(group.title || group.description || '')}${memberCount ? ` · ${esc(memberCount)} عضوًا` : ''}</p><div style="display:flex;gap:8px"><button class="primary-btn cyan-btn" data-action="join-group">${isMember?'فتح دردشة المجموعة':'انضم إلى المجموعة'}</button>${isMember?`<button class="primary-btn" data-action="group-members">الأعضاء ${icon('users')}</button>`:''}</div></section></div>`
       : `<div class="modal-backdrop" data-action="close-modal"><section class="modal-sheet" data-stop><div class="sheet-handle"></div><div class="sheet-title"><span>المجموعة</span><button class="sheet-close" data-action="close-modal">×</button></div>${emptyState('لا توجد مجموعة متاحة.')}</section></div>`;
   } else if (type === 'comments') {
     const id = String(state.modal.id || '');
@@ -2464,28 +2993,17 @@ async function copyText(value, successMessage = 'تم النسخ') {
     toast('تعذر النسخ تلقائيًا؛ انسخ النص يدويًا.');
   }
 }
-function startMemberChat(index) {
-  const member = members[Number(index) || 0];
-  if (!member) return toast('تعذر العثور على العضو.');
-  let chatIndex = chats.findIndex(chat=>chat.name===member.name);
-  if (chatIndex < 0) {
-    chats.unshift({ name:member.name, userHandle:member.handle, handle:'ابدأ المحادثة', time:'الآن', img:member.img });
-    persistUserData();
-    chatIndex = 0;
-  }
+function startMemberChat(targetUid) {
+  const person = state.chatPeople.find(item => item.uid === String(targetUid || ''));
+  if (!person?.uid) return toast('تعذر العثور على هذا العضو؛ أعد البحث ثم حاول مجددًا.');
   closeModal();
-  startChat(chatIndex);
+  void startDirectConversation(person.uid, person);
 }
-function startChatWithName(name) {
-  const target=state.targetUser||{};
-  let chatIndex=chats.findIndex(chat=>chat.name===name);
-  if(chatIndex<0){
-    const member=members.find(entry=>entry.name===name);
-    chats.unshift({name,userHandle:member?.handle||target.handle||'',handle:'ابدأ المحادثة',time:'الآن',img:member?.img||target.avatar||''});
-    persistUserData();
-    chatIndex=0;
-  }
-  startChat(chatIndex);
+function startChatWithName(name, targetUid = '') {
+  const target = state.targetUser || {};
+  const uid = String(targetUid || target.uid || '').trim();
+  if (!uid) return toast(`تعذر بدء محادثة مع ${name || 'هذا الحساب'}؛ افتح ملفًا عامًا ثم أعد المحاولة.`);
+  void startDirectConversation(uid, { name: name || target.name, avatar: target.avatar || '', userHandle: target.userHandle || target.handle || '' });
 }
 function scrollChatToBottom() {
   const jump = () => {
@@ -2495,24 +3013,380 @@ function scrollChatToBottom() {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(jump);
   else jump();
 }
-function startChat(index) {
-  const chat=chats[Number(index)||0];
-  if(!chat){state.page='chats';state.chatsTab='conversations';render(true);toast('لا توجد محادثة لعرضها.');return;}
-  state.returnPage = state.page;
+function enterDirectRoom(chat) {
+  if (!chat?.id) return toast('تعذر فتح المحادثة؛ أعد تحميل صندوق الرسائل.');
+  cancelChatRecording();
+  if (state.page !== 'chatroom' && state.page !== 'grouproom') state.returnPage = state.page || 'chats';
   state.currentChat = chat;
-  state.currentMessages = [...(state.chatHistory[`chat:${state.currentChat.name}`] || [])];
+  state.currentGroupData = null;
+  state.currentConversationId = chat.id;
+  state.currentMessages = [];
+  state.currentGroupMessages = [];
+  state.chatMessagesLoading = true;
+  state.chatMessagesError = '';
   state.chatDraft = '';
   state.chatPickerTab = null;
   state.chatEmojiCategory = 'recent';
   state.recording = false;
   state.page = 'chatroom';
   render(true);
+  void loadCurrentConversationMessages();
 }
-function enterGroupRoom(group) {
-  if (!group) return;
+async function startDirectConversation(targetUid, profile = {}) {
+  const uid = String(targetUid || '').trim();
+  const viewerUid = state.authUser?.uid || '';
+  if (!uid || uid === String(state.profileUid || viewerUid)) return toast('اختر عضوًا آخر لبدء المحادثة.');
+  if (!state.roleReady || state.userRole === 'guest') return toast('المراسلة متاحة لحسابات الأعضاء.');
+  cancelChatRecording();
+  try {
+    const opened = await openDirectChat(uid);
+    if (state.authUser?.uid !== viewerUid) return;
+    await refreshChatInbox({ force: true });
+    if (state.authUser?.uid !== viewerUid) return;
+    const chat = chats.find(item => item.id === (opened?.id || opened?.conversationId)) || {
+      id: String(opened?.id || opened?.conversationId || ''),
+      conversationId: String(opened?.conversationId || opened?.id || ''),
+      kind: 'direct',
+      targetUid: uid,
+      name: String(opened?.name || profile.name || 'عضو انميسا'),
+      img: String(opened?.avatar || profile.avatar || ''),
+      userHandle: String(opened?.userHandle || opened?.handle || profile.userHandle || profile.handle || ''),
+      preview: '', unread: 0, pinned: false, muted: false, canSend: true
+    };
+    if (!chat.userHandle) chat.userHandle = String(opened?.userHandle || opened?.handle || profile.userHandle || profile.handle || '');
+    enterDirectRoom(chat);
+  } catch (error) {
+    if (state.authUser?.uid !== viewerUid) return;
+    console.warn('Could not open Supabase direct chat:', error?.code || error?.message);
+    toast(authErrorMessage(error));
+  }
+}
+function startChat(index) {
+  const chat = chats[Number(index) || 0];
+  if (!chat) return toast('لا توجد محادثة لعرضها.');
+  enterDirectRoom(chat);
+}
+async function loadCurrentConversationMessages({ quiet = false } = {}) {
+  const conversationId = String(state.currentConversationId || '');
+  const viewerUid = state.authUser?.uid || '';
+  if (!conversationId || !viewerUid || !['chatroom','grouproom'].includes(state.page)) return;
+  const requestId = ++state.chatMessagesRequest;
+  if (!quiet || !activeConversationMessages().length) state.chatMessagesLoading = true;
+  state.chatMessagesError = '';
+  if (state.page === 'chatroom' || state.page === 'grouproom') render(false);
+  try {
+    const messages = await loadChatMessages(conversationId);
+    if (requestId !== state.chatMessagesRequest || state.authUser?.uid !== viewerUid || state.currentConversationId !== conversationId || !['chatroom','grouproom'].includes(state.page)) return;
+    if (state.page === 'grouproom') state.currentGroupMessages = messages;
+    else state.currentMessages = messages;
+    state.chatMessagesLoading = false;
+    state.chatMessagesError = '';
+    render(false);
+    scrollChatToBottom();
+    void refreshChatInbox({ force: true });
+  } catch (error) {
+    if (requestId !== state.chatMessagesRequest || state.authUser?.uid !== viewerUid || state.currentConversationId !== conversationId || !['chatroom','grouproom'].includes(state.page)) return;
+    state.chatMessagesLoading = false;
+    state.chatMessagesError = error?.code || error?.message || 'unknown-error';
+    console.warn('Could not load Supabase chat messages:', state.chatMessagesError);
+    render(false);
+  }
+}
+function activeChatSendContext() {
+  if (state.page === 'chatroom') return { conversation: state.currentChat, conversationId: String(state.currentConversationId || state.currentChat?.id || '') };
+  if (state.page === 'grouproom') return { conversation: state.currentGroupData, conversationId: String(state.currentConversationId || state.currentGroupData?.id || '') };
+  return { conversation: null, conversationId: '' };
+}
+function chatSendPermissionMessage(conversation) {
+  if (!state.roleReady) return 'جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.';
+  if (state.userRole === 'guest') return 'المراسلة متاحة لحسابات الأعضاء فقط.';
+  if (conversation?.blocked) return 'أوقفت إرسال الرسائل إلى هذا المستخدم. ألغِ الحظر من خيارات المحادثة أولًا.';
+  if (conversation?.blockedByOther) return 'لا يمكن إرسال الرسائل إلى هذا الحساب.';
+  if (state.page === 'grouproom' && conversation?.staffOnly && !['owner','admin','moderator'].includes(conversation.role)) return 'الإرسال متاح لطاقم المجموعة فقط.';
+  if (conversation?.canSend === false) return 'لا يمكنك إرسال رسالة في هذه المحادثة الآن.';
+  return '';
+}
+async function sendCurrentChatMessage({
+  messageType, body = '', payload = {}, mediaFile = null, mediaKind = '',
+  successMessage = '', clearDraft = false, conversationId: requestedConversationId = ''
+} = {}) {
+  const context = activeChatSendContext();
+  const conversation = context.conversation;
+  const conversationId = String(requestedConversationId || context.conversationId || '').trim();
+  const viewerUid = state.authUser?.uid || '';
+  if (!conversationId || !viewerUid || !['chatroom','grouproom'].includes(state.page)) {
+    toast('افتح محادثة قبل إرسال الرسائل.');
+    return false;
+  }
+  if (requestedConversationId && context.conversationId !== String(requestedConversationId)) {
+    toast('تغيّرت المحادثة؛ أعد المحاولة من الغرفة المفتوحة.');
+    return false;
+  }
+  if (state.chatSendBusy) return false;
+  if (state.recording || state.chatRecordStarting) {
+    toast('أوقف التسجيل الصوتي قبل إرسال رسالة أخرى.');
+    return false;
+  }
+  const permissionMessage = chatSendPermissionMessage(conversation);
+  if (permissionMessage || !canSendCurrentMessage(conversation)) {
+    toast(permissionMessage || 'الإرسال غير متاح في هذه المحادثة الآن.');
+    return false;
+  }
+  if (messageType === 'text' && (!String(body || '').trim() || String(body).length > 4000)) {
+    toast('اكتب رسالة بين حرف واحد و4000 حرف.');
+    return false;
+  }
+  const requestId = ++state.chatSendRequest;
+  state.chatSendBusy = true;
+  render(false);
+  try {
+    let mediaId = null;
+    if (mediaFile) {
+      if (!['image','video','voice'].includes(mediaKind)) throw new Error('نوع المرفق غير مدعوم.');
+      const uploaded = await uploadChatMedia(conversationId,mediaFile,mediaKind);
+      if (state.authUser?.uid !== viewerUid || state.chatSendRequest !== requestId) return false;
+      mediaId = uploaded.mediaId;
+    }
+    await sendChatMessage({
+      conversationId,
+      messageType,
+      body: String(body || ''),
+      payload: payload && typeof payload === 'object' ? payload : {},
+      mediaId
+    });
+    if (state.authUser?.uid !== viewerUid || state.chatSendRequest !== requestId) return false;
+    state.chatSendBusy = false;
+    const stillViewing = state.currentConversationId === conversationId && ['chatroom','grouproom'].includes(state.page);
+    if (stillViewing) {
+      if (clearDraft) state.chatDraft = '';
+      state.chatPickerTab = null;
+      state.recording = false;
+    }
+    render(false);
+    if (stillViewing) await loadCurrentConversationMessages({ quiet: true });
+    else void refreshChatInbox({ force: true });
+    if (successMessage) toast(successMessage);
+    return true;
+  } catch (error) {
+    if (state.authUser?.uid !== viewerUid || state.chatSendRequest !== requestId) return false;
+    state.chatSendBusy = false;
+    console.warn('Could not send Supabase chat message:', error?.code || error?.message);
+    render(false);
+    toast(authErrorMessage(error));
+    return false;
+  } finally {
+    if (state.authUser?.uid === viewerUid && state.chatSendRequest === requestId && state.chatSendBusy) {
+      state.chatSendBusy = false;
+      render(false);
+    }
+  }
+}
+async function sendSelectedChatFile(file, requestedType = 'image') {
+  const contentType = String(file?.type || '').split(';')[0].trim().toLowerCase();
+  const mediaType = requestedType === 'video' ? 'video' : 'image';
+  const allowedTypes = mediaType === 'video'
+    ? new Set(['video/mp4','video/webm'])
+    : new Set(['image/jpeg','image/png','image/webp','image/gif','image/avif']);
+  if (!file || !allowedTypes.has(contentType)) {
+    toast(mediaType === 'video'
+      ? 'اختر فيديو بصيغة MP4 أو WebM.'
+      : requestedType === 'gif' ? 'اختر صورة GIF صالحة.' : 'اختر صورة بصيغة JPEG أو PNG أو WebP أو GIF أو AVIF.');
+    return false;
+  }
+  if (requestedType === 'gif' && contentType !== 'image/gif') return toast('اختر ملف GIF متحركًا.');
+  const maxBytes = mediaType === 'video' ? 40 * 1024 * 1024 : 15 * 1024 * 1024;
+  if (Number(file.size) < 1 || Number(file.size) > maxBytes) {
+    return toast(mediaType === 'video' ? 'يجب ألا يتجاوز حجم الفيديو 40 ميغابايت.' : 'يجب ألا يتجاوز حجم الصورة 15 ميغابايت.');
+  }
+  return sendCurrentChatMessage({
+    messageType: mediaType,
+    mediaKind: mediaType,
+    mediaFile: file,
+    successMessage: mediaType === 'video' ? 'تم إرسال الفيديو.' : 'تم إرسال الصورة.'
+  });
+}
+function stopChatRecording({ send = true } = {}) {
+  const recorder = state.chatRecorder;
+  if (state.chatRecordStarting && !recorder) {
+    state.chatRecordRequest += 1;
+    state.chatRecordShouldSend = false;
+    state.chatRecordStarting = false;
+    state.recording = false;
+    state.chatRecordConversationId = '';
+    clearTimeout(state.chatRecordingTimer);
+    state.chatRecordingTimer = null;
+    render(false);
+    if (!send) return;
+    return toast('تم إلغاء طلب التسجيل.');
+  }
+  if (!recorder) return;
+  if (!send) return cancelChatRecording();
+  state.chatRecordShouldSend = true;
+  clearTimeout(state.chatRecordingTimer);
+  state.chatRecordingTimer = null;
+  if (recorder.state !== 'inactive') {
+    try { recorder.stop(); }
+    catch (error) { console.warn('Could not stop the chat voice recorder:', error?.message); }
+  }
+}
+function cancelChatRecording() {
+  const recorder = state.chatRecorder;
+  clearTimeout(state.chatRecordingTimer);
+  state.chatRecordingTimer = null;
+  state.chatRecordRequest += 1;
+  state.chatRecordShouldSend = false;
+  state.chatRecordStarting = false;
+  state.recording = false;
+  state.chatRecordConversationId = '';
+  const stream = state.chatRecordStream;
+  state.chatRecordStream = null;
+  if (recorder && recorder.state !== 'inactive') {
+    try { recorder.stop(); } catch { /* Tracks are still stopped below. */ }
+  }
+  stream?.getTracks?.().forEach(track => track.stop());
+  if (state.chatRecorder === recorder) state.chatRecorder = null;
+}
+async function startChatRecording() {
+  const { conversation, conversationId } = activeChatSendContext();
+  const viewerUid = state.authUser?.uid || '';
+  const permissionMessage = chatSendPermissionMessage(conversation);
+  if (!conversationId || !viewerUid || !['chatroom','grouproom'].includes(state.page)) return toast('افتح محادثة قبل التسجيل.');
+  if (permissionMessage || !canSendCurrentMessage(conversation)) return toast(permissionMessage || 'التسجيل غير متاح في هذه المحادثة.');
+  if (state.chatRecordStarting || state.chatRecorder || state.chatSendBusy) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return toast('التسجيل الصوتي غير مدعوم في هذا المتصفح.');
+  const requestId = ++state.chatRecordRequest;
+  state.chatRecordStarting = true;
+  state.chatRecordShouldSend = true;
+  state.chatRecordConversationId = conversationId;
+  state.chatPickerTab = null;
+  render(false);
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (state.chatRecordRequest !== requestId) return;
+    state.chatRecordStarting = false;
+    state.chatRecordShouldSend = false;
+    state.chatRecordConversationId = '';
+    render(false);
+    console.warn('Could not access the microphone:', error?.name || error?.message);
+    toast(error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
+      ? 'اسمح بالوصول إلى الميكروفون من إعدادات المتصفح ثم حاول مجددًا.'
+      : 'تعذر تشغيل الميكروفون؛ تحقق من الجهاز والصلاحيات.');
+    return;
+  }
+  if (state.chatRecordRequest !== requestId || state.authUser?.uid !== viewerUid || state.currentConversationId !== conversationId || !['chatroom','grouproom'].includes(state.page)) {
+    stream.getTracks().forEach(track => track.stop());
+    if (state.chatRecordRequest === requestId) cancelChatRecording();
+    return;
+  }
+  const supportedTypes = ['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus','audio/ogg','audio/mp4'];
+  const mimeType = supportedTypes.find(type => MediaRecorder.isTypeSupported?.(type)) || '';
+  let recorder;
+  try {
+    recorder = mimeType ? new MediaRecorder(stream,{ mimeType }) : new MediaRecorder(stream);
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    state.chatRecordStarting = false;
+    state.chatRecordShouldSend = false;
+    state.chatRecordConversationId = '';
+    render(false);
+    console.warn('Could not create a voice recorder:', error?.name || error?.message);
+    return toast('تعذر بدء التسجيل الصوتي في هذا المتصفح.');
+  }
+  const chunks = [];
+  const startedAt = Date.now();
+  const actualMimeType = String(recorder.mimeType || mimeType || '').split(';')[0].toLowerCase();
+  state.chatRecordStream = stream;
+  state.chatRecorder = recorder;
+  state.chatRecordStarting = false;
+  state.recording = true;
+  state.recordingStartedAt = startedAt;
+  recorder.addEventListener('dataavailable',event => { if (event.data?.size) chunks.push(event.data); });
+  recorder.addEventListener('error',event => {
+    console.warn('Voice recording failed:', event.error?.name || event.error?.message || 'unknown');
+    if (state.chatRecordRequest === requestId) {
+      cancelChatRecording();
+      render(false);
+      toast('تعذر إكمال التسجيل الصوتي. حاول مرة أخرى.');
+    }
+  },{ once: true });
+  recorder.addEventListener('stop',() => {
+    stream.getTracks().forEach(track => track.stop());
+    const shouldSend = state.chatRecordRequest === requestId && state.chatRecordShouldSend;
+    if (state.chatRecordRequest === requestId) {
+      clearTimeout(state.chatRecordingTimer);
+      state.chatRecordingTimer = null;
+      state.chatRecorder = null;
+      state.chatRecordStream = null;
+      state.chatRecordStarting = false;
+      state.recording = false;
+      state.chatRecordShouldSend = false;
+      state.chatRecordConversationId = '';
+      render(false);
+    }
+    if (!shouldSend || state.authUser?.uid !== viewerUid || state.currentConversationId !== conversationId || !['chatroom','grouproom'].includes(state.page)) return;
+    const contentType = actualMimeType || String(chunks.find(chunk => chunk.type)?.type || '').split(';')[0].toLowerCase();
+    if (!['audio/webm','audio/ogg','audio/mp4'].includes(contentType)) return toast('صيغة التسجيل غير مدعومة. استخدم متصفحًا يدعم WebM أو OGG أو MP4.');
+    const blob = new Blob(chunks,{ type: contentType });
+    if (!blob.size) return toast('لم يُسجّل أي صوت. اضغط مطولًا قليلًا ثم أعد المحاولة.');
+    const duration = Math.min(600,Math.max(1,Math.round((Date.now()-startedAt)/1000)));
+    void sendCurrentChatMessage({
+      messageType: 'voice',
+      payload: { duration },
+      mediaFile: blob,
+      mediaKind: 'voice',
+      successMessage: 'تم إرسال الرسالة الصوتية.',
+      conversationId
+    });
+  },{ once: true });
+  try {
+    recorder.start(250);
+  } catch (error) {
+    cancelChatRecording();
+    console.warn('Could not start voice recording:', error?.name || error?.message);
+    return toast('تعذر بدء التسجيل الصوتي.');
+  }
+  state.chatRecordingTimer = setTimeout(() => stopChatRecording({ send: true }),600000);
+  render(false);
+  toast('جارٍ التسجيل… اضغط الزر لإيقافه وإرسال الرسالة.');
+}
+function activeConversationMessages() {
+  return state.page === 'grouproom' ? state.currentGroupMessages : state.currentMessages;
+}
+async function enterGroupRoom(group) {
+  if (!group) return toast('لا توجد مجموعة محددة.');
+  if (!state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
+  if (state.userRole === 'guest') return toast('انضم إلى حساب عضو للمشاركة في دردشة المجموعات.');
+  cancelChatRecording();
+  const viewerUid = state.authUser?.uid || '';
+  let joined = null;
+  let conversationId = String(group.conversationId || '').trim();
+  const groupId = String(group.groupId || (conversationId ? '' : group.id) || '').trim();
+  if (!conversationId) {
+    if (!groupId) return toast('معرّف المجموعة غير صالح.');
+    try {
+      joined = await joinChatGroup(groupId);
+      if (state.authUser?.uid !== viewerUid) return;
+      conversationId = String(joined?.conversationId || joined?.id || '');
+    } catch (error) {
+      if (state.authUser?.uid !== viewerUid) return;
+      console.warn('Could not join Supabase chat group:', error?.code || error?.message);
+      return toast(authErrorMessage(error));
+    }
+  }
+  if (!conversationId) return toast('تعذر فتح دردشة المجموعة.');
+  const updatedGroup = { ...group, ...(joined || {}), id: conversationId, conversationId, groupId: groupId || group.groupId || '' };
+  if (joined?.name) updatedGroup.name = joined.name;
+  if (joined?.avatar) updatedGroup.img = joined.avatar;
   state.returnPage = 'chats';
-  state.currentGroupData = group;
-  state.currentGroupMessages = [...(state.chatHistory[`group:${group.id || group.name || 'default'}`] || [])];
+  state.currentGroupData = updatedGroup;
+  state.currentChat = null;
+  state.currentConversationId = conversationId;
+  state.currentMessages = [];
+  state.currentGroupMessages = [];
+  state.chatMessagesLoading = true;
+  state.chatMessagesError = '';
   state.groupMemberQuery = '';
   state.chatDraft = '';
   state.chatPickerTab = null;
@@ -2521,34 +3395,99 @@ function enterGroupRoom(group) {
   state.page = 'grouproom';
   state.modal = null;
   render(true);
+  if (joined) void refreshChatInbox({ force: true });
+  void loadCurrentConversationMessages();
 }
 function startGroupChat(index) {
   enterGroupRoom(chatGroups[Number(index) || 0]);
 }
 function openGroupMembers() {
-  if (!state.currentGroupData) state.currentGroupData = chatGroups[0];
+  if (!state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
+  if (state.userRole === 'guest') return toast('قائمة أعضاء المجموعة متاحة للأعضاء فقط.');
+  cancelChatRecording();
+  const group = state.currentGroupData || chatGroups[0];
+  const groupId = String(group?.groupId || (state.page === 'grouproom' ? '' : group?.id) || '').trim();
+  if (!group || !groupId) return toast('لا توجد مجموعة دردشة محددة.');
+  if (state.page !== 'group-members') state.groupMembersReturnPage = state.page === 'grouproom' ? 'grouproom' : 'chats';
+  const viewerUid = state.authUser?.uid || '';
+  const requestId = ++state.currentChatGroupRequest;
   state.groupMemberQuery = '';
+  state.groupMembersLoading = true;
+  state.groupMembersError = '';
+  groupMembers.splice(0);
   state.modal = null;
   state.page = 'group-members';
   render(true);
+  void loadChatGroupMembers(groupId).then(rows => {
+    if (requestId !== state.currentChatGroupRequest || state.authUser?.uid !== viewerUid || state.page !== 'group-members') return;
+    groupMembers.splice(0,groupMembers.length,...rows);
+    state.groupMembersLoading = false;
+    render(false);
+  }).catch(error => {
+    if (requestId !== state.currentChatGroupRequest || state.authUser?.uid !== viewerUid || state.page !== 'group-members') return;
+    state.groupMembersLoading = false;
+    state.groupMembersError = error?.code || error?.message || 'unknown-error';
+    console.warn('Could not load Supabase group members:', state.groupMembersError);
+    render(false);
+  });
+}
+function persistConversationPreferences(conversation, updates, successMessage) {
+  const id = String(conversation?.conversationId || conversation?.id || '');
+  if (!id) return toast('لا توجد محادثة محددة.');
+  const previous = Object.fromEntries(Object.keys(updates).map(key => [key,conversation[key]]));
+  if (Object.hasOwn(updates,'blocked')) previous.canSend = conversation.canSend;
+  Object.assign(conversation,updates);
+  if (Object.hasOwn(updates,'blocked')) conversation.canSend = updates.blocked ? false : !conversation.blockedByOther;
+  if (state.currentChat?.id === id) Object.assign(state.currentChat,conversation);
+  if (state.currentGroupData?.id === id) Object.assign(state.currentGroupData,conversation);
+  closeModal();
+  if (state.page === 'chats') render(false);
+  const viewerUid = state.authUser?.uid || '';
+  void setChatPreferences(id,updates).then(() => {
+    if (state.authUser?.uid !== viewerUid) return;
+    void refreshChatInbox({ force: true }).then(() => {
+      if (state.currentConversationId === id && ['chatroom','grouproom'].includes(state.page)) render(false);
+    });
+    if (successMessage) toast(successMessage);
+  }).catch(error => {
+    if (state.authUser?.uid !== viewerUid) return;
+    Object.assign(conversation,previous);
+    if (state.currentChat?.id === id) Object.assign(state.currentChat,previous);
+    if (state.currentGroupData?.id === id) Object.assign(state.currentGroupData,previous);
+    render(false);
+    toast(authErrorMessage(error));
+  });
 }
 const roleBootstrapByUid = new Map();
 function bootstrapSupabaseRole(user) {
   if (!user?.uid) return Promise.resolve('guest');
+  if (state.authUser?.uid === user.uid) state.profileUid = user.uid;
   if (roleBootstrapByUid.has(user.uid)) return roleBootstrapByUid.get(user.uid);
   const task = (async () => {
     let profile = null;
     try {
       profile = await callBackend('ensureUserProfile');
+      if (state.authUser?.uid !== user.uid) return 'guest';
+      state.profileUid = String(profile?.uid || profile?.id || user.uid);
       if (['public', 'private'].includes(profile?.visibility)) {
+        const avatarUrl = await getSignedMediaUrl(profile.photoURL || '').catch(() => '');
+        const coverUrl = await getSignedMediaUrl(profile.coverURL || '').catch(() => '');
+        if (state.authUser?.uid !== user.uid) return 'guest';
+        if (typeof profile.displayName === 'string' && profile.displayName.trim()) state.authUser.displayName = profile.displayName;
         state.appSettings.privateProfile = profile.visibility === 'private';
         if (typeof profile.bio === 'string') state.profileBio = profile.bio;
-        state.profileCover = await getSignedMediaUrl(profile.coverURL || '').catch(() => '');
+        if (typeof profile.location === 'string') state.profileLocation = profile.location;
+        if (typeof profile.birthDate === 'string') state.profileBirthDate = profile.birthDate;
+        state.profileAvatar = avatarUrl;
+        state.profileCover = coverUrl;
+        state.profileAvatarEffect = profile.avatarEffect === 'animated' ? 'animated' : 'default';
+        state.profileCoverEffect = profile.coverEffect === 'animated' ? 'animated' : 'default';
         persistUserData();
       }
     } catch (error) {
       console.warn('Supabase profile bootstrap was not completed:', error?.code || error?.message);
     }
+    if (state.authUser?.uid !== user.uid) return 'guest';
     // The profile must exist first; the database RPC then verifies the Google
     // provider and email against the authenticated Supabase session.
     if (String(user.email || '').trim().toLowerCase() === OWNER_ACCOUNT_EMAIL) {
@@ -2586,7 +3525,7 @@ async function beginSupabaseAuthentication(options = {}) {
 }
 function handleAction(action, button) {
   if ((!state.authReady || !state.authUser) && action !== 'auth-provider') return;
-  const memberActions = new Set(['compose','like-post','like-reel','follow','edit-profile','create-group','join-group','join-event','buy-item','library-remove','library-status','add-to-library','toggle-favorite','remove-favorite','save-article','save-reel','post-save','post-hide','choose-reaction','reply-comment','like-comment']);
+  const memberActions = new Set(['compose','like-post','like-reel','follow','edit-profile','profile-effect','confirm-profile-effect-purchase','create-group','join-group','join-event','buy-item','library-remove','library-status','add-to-library','toggle-favorite','remove-favorite','save-article','save-reel','post-save','post-hide','choose-reaction','reply-comment','like-comment','new-chat','start-member-chat','open-chat','open-profile-chat','open-group-room','group-members','group-members-retry','group-toggle-pin','group-toggle-mute','group-delete-chat','group-delete-messages','group-confirm-action','chat-options','chat-picker-toggle','chat-picker-tab','chat-emoji-category','chat-insert-emoji','chat-send-sticker','chat-choose-file','chat-record','chat-pin','chat-mute','chat-block','chat-clear','chat-delete-contact','chat-report','chat-confirm-action']);
   if (memberActions.has(action) && !state.roleReady) return toast('جار التحقق من صلاحيات حسابك؛ حاول بعد لحظة.');
   if (memberActions.has(action) && state.userRole === 'guest') return toast('حساب الزائر للعرض فقط.');
   const tab = button.dataset.tab;
@@ -2625,6 +3564,7 @@ function handleAction(action, button) {
           await auth.currentUser?.getIdToken(true);
           state.userRole = await getCurrentUserRole(auth.currentUser, true);
           state.roleReady = true;
+          connectChatRealtime(state.authUser?.uid || '');
           state.ownerClaimNotice = '';
           render(true);
           toast(state.userRole === 'owner' ? 'تم تثبيت رتبة المالك عبر Supabase.' : 'تعذر تحديث رتبة المالك؛ تحقق من Supabase.');
@@ -2638,20 +3578,29 @@ function handleAction(action, button) {
     case 'home-filter': state.homeAnimeFilter = filter; render(false); break;
     case 'community-tab': state.communityTab = tab; state.showReactionFor = null; render(true); break;
     case 'chats-tab': state.chatsTab = tab; render(true); break;
+    case 'chat-filter': state.chatFilter = ['unread','pinned'].includes(filter) ? filter : 'all'; render(false); break;
+    case 'chat-search-clear': state.chatQuery = ''; render(false); focusSearchInput('[data-bind="chat-search"]'); break;
+    case 'chat-inbox-retry': void refreshChatInbox({ force: true }); break;
+    case 'chat-messages-retry': void loadCurrentConversationMessages(); break;
+    case 'new-chat-search-retry': searchNewChatPeople(state.memberQuery); break;
     case 'profile-tab': state.profileTab = tab; state.showReactionFor = null; render(false); break;
     case 'profile-filter': state.profileFilter = filter; render(false); break;
     case 'favorite-filter': state.favoriteFilter = filter; render(false); break;
     case 'review-filter': state.reviewFilter = filter; render(false); break;
     case 'open-own-profile': openOwnProfile(); break;
-    case 'public-profile': openPublicProfile(button.dataset.user); break;
+    case 'public-profile':
+      if (button.dataset.uid) openPublicProfileByUid(button.dataset.uid);
+      else openPublicProfile(button.dataset.user);
+      break;
     case 'profile-back': backFromDetail(); break;
     case 'follow': toggleFollow(button.dataset.user, button.dataset.uid || ''); break;
     case 'open-chat': startChat(button.dataset.index); break;
-    case 'open-profile-chat': startChatWithName(button.dataset.user||state.targetUser?.name||''); break;
+    case 'open-profile-chat': startChatWithName(button.dataset.user||state.targetUser?.name||'',button.dataset.uid||''); break;
     case 'open-group-room': startGroupChat(button.dataset.index); break;
     case 'group-options': setModal('group-options'); break;
     case 'group-members': openGroupMembers(); break;
-    case 'group-invite': state.inviteQuery='';setModal('group-invite'); break;
+    case 'group-members-retry': state.groupMembersError='';state.groupMembersLoading=true;render(false);openGroupMembers();break;
+    case 'group-invite': toast('دعوات المجموعات غير متاحة بعد؛ يمكن للأعضاء الانضمام من دليل المجموعات العامة.'); break;
     case 'group-invite-person': {
       const index = Number(button.dataset.index) || 0;
       const groupKey = state.currentGroupData?.id || state.currentGroupData?.name || 'group';
@@ -2664,14 +3613,17 @@ function handleAction(action, button) {
       break;
     }
     case 'group-toggle-pin': {
-      const group=state.currentGroupData||chatGroups[0]; if(!group)return toast('لا توجد مجموعة محددة.'); group.pinned=!group.pinned; persistUserData(); closeModal(); toast(group.pinned?'تم تثبيت المجموعة':'تم إلغاء تثبيت المجموعة'); break;
+      const group=state.currentGroupData||chatGroups[0]; if(!group)return toast('لا توجد مجموعة محددة.');
+      const pinned = !group.pinned;
+      persistConversationPreferences(group,{pinned},pinned?'تم تثبيت الدردشة':'تم إلغاء تثبيت الدردشة');break;
     }
     case 'group-toggle-mute': {
-      const group=state.currentGroupData||chatGroups[0]; if(!group)return toast('لا توجد مجموعة محددة.'); group.muted=!group.muted; persistUserData(); closeModal(); toast(group.muted?'تم كتم إشعارات المجموعة':'تم إلغاء كتم الإشعارات'); break;
+      const group=state.currentGroupData||chatGroups[0]; if(!group)return toast('لا توجد مجموعة محددة.');
+      const muted = !group.muted;
+      persistConversationPreferences(group,{muted},muted?'تم كتم إشعارات المجموعة':'تم إلغاء كتم إشعارات المجموعة');break;
     }
-    case 'group-delete-chat': setModal('group-confirm',{operation:'clear-group-chat'}); break;
-    case 'group-delete-messages': setModal('group-confirm',{operation:'clear-group-messages'}); break;
-    case 'group-delete': setModal('group-confirm',{operation:'delete-group'}); break;
+    case 'group-delete-chat': setModal('group-confirm',{operation:'archive-group'}); break;
+    case 'group-delete-messages': setModal('group-confirm',{operation:'clear-group-chat'}); break;
     case 'group-edit': setModal('group-edit'); break;
     case 'group-icon':
       if (!state.currentGroupData && !chatGroups.length) return toast('لا توجد مجموعة محددة.');
@@ -2688,7 +3640,7 @@ function handleAction(action, button) {
     case 'group-copy-link': {
       const group=state.currentGroupData||chatGroups[0];
       if(!group)return toast('لا توجد مجموعة محددة.');
-      const url=internalObjectUrl('group',group.id||group.name||'anmessa');
+      const url=internalObjectUrl('group',group.groupId||group.id||group.name||'anmessa');
       closeModal(); void copyText(url,'تم نسخ رابط المجموعة'); break;
     }
     case 'group-about': setModal('group-about'); break;
@@ -2700,7 +3652,12 @@ function handleAction(action, button) {
       persistUserData(); closeModal(); render(false); toast('تم تحديث خلفية المجموعة'); break;
     }
     case 'group-member-options': setModal('group-member-options',{memberIndex:Number(button.dataset.index)||0}); break;
-    case 'group-member-profile': openPublicProfile(groupMembers[Number(button.dataset.index)||0]?.name||'العضو'); break;
+    case 'group-member-profile': {
+      const member = groupMembers[Number(button.dataset.index)||0];
+      if (member?.uid) openPublicProfileByUid(member.uid);
+      else if (member?.name && member.name !== 'حساب خاص') openPublicProfile(member.name);
+      break;
+    }
     case 'group-member-follow': {
       const member=groupMembers[Number(button.dataset.index)||0];
       if(member) member.following=!member.following;
@@ -2714,27 +3671,51 @@ function handleAction(action, button) {
     case 'group-member-transfer': setModal('group-confirm',{operation:'transfer-group',memberIndex:Number(button.dataset.index)||0}); break;
     case 'group-member-remove': setModal('group-confirm',{operation:'remove-member',memberIndex:Number(button.dataset.index)||0}); break;
     case 'group-confirm-action': {
-      const operation=button.dataset.operation||'delete-group';
-      const memberIndex=Number(button.dataset.index)||0;
-      const group=state.currentGroupData||chatGroups[0];
-      if(!group)return toast('لا توجد مجموعة محددة.');
-      if(operation==='delete-group') {
-        [chatGroups,groups,state.customGroups].forEach(list=>{const index=list.indexOf(group);if(index>=0)list.splice(index,1);});
-        delete state.chatHistory[`group:${group.id||group.name||'default'}`];
-        state.currentGroupData=null; state.currentGroupMessages=[]; persistUserData(); state.page='chats'; state.chatsTab='groups'; state.modal=null; render(true); toast('تم حذف المجموعة');
-      } else if(operation==='remove-member') {
-        const member=groupMembers[memberIndex]; if(member&&member.role!=='owner')groupMembers.splice(memberIndex,1);
-        const memberCount = Number(String(group.members || group.count || '').replace(/,/g,''));
-        if (Number.isFinite(memberCount) && memberCount > 0) group.members = String(memberCount - 1);
-        persistUserData(); closeModal(); render(false); toast('تم طرد العضو من المجموعة');
-      } else if(operation==='transfer-group') {
-        const next=groupMembers[memberIndex]; if(next){groupMembers.forEach(member=>{if(member.role==='owner')member.role='admin';});next.role='owner';}
-        persistUserData(); closeModal(); render(false); toast('تم تسليم إدارة المجموعة');
+      const operation = button.dataset.operation || 'archive-group';
+      const group = state.currentGroupData || chatGroups[0];
+      const conversationId = String(state.currentConversationId || group?.id || '');
+      if (!group || !conversationId) return toast('لا توجد مجموعة دردشة محددة.');
+      const viewerUid = state.authUser?.uid || '';
+      button.disabled = true;
+      button.textContent = 'جار التنفيذ…';
+      if (operation === 'archive-group') {
+        void archiveChat(conversationId).then(() => {
+          if (state.authUser?.uid !== viewerUid) return;
+          const index = chatGroups.findIndex(item => item.id === conversationId);
+          if (index >= 0) chatGroups.splice(index,1);
+          state.currentGroupData = null;
+          state.currentGroupMessages = [];
+          state.currentConversationId = '';
+          state.chatMessagesRequest += 1;
+          state.page = 'chats';
+          state.chatsTab = 'groups';
+          state.modal = null;
+          render(true);
+          void refreshChatInbox({ force: true });
+          toast('تم إخفاء دردشة المجموعة من صندوقك.');
+        }).catch(error => {
+          if (state.authUser?.uid !== viewerUid) return;
+          button.disabled = false;
+          button.textContent = 'تأكيد';
+          toast(authErrorMessage(error));
+        });
       } else {
-        state.currentGroupMessages=[];
-        const historyKey=`group:${group.id||group.name||'default'}`;
-        state.chatHistory[historyKey]=[];
-        persistUserData();closeModal();render(false);toast('تم حذف رسائل المجموعة');
+        void clearChatHistory(conversationId).then(() => {
+          if (state.authUser?.uid !== viewerUid) return;
+          state.currentGroupMessages = [];
+          state.chatMessagesRequest += 1;
+          state.chatMessagesLoading = false;
+          state.chatMessagesError = '';
+          state.modal = null;
+          render(false);
+          void refreshChatInbox({ force: true });
+          toast('تم مسح سجل المجموعة من حسابك.');
+        }).catch(error => {
+          if (state.authUser?.uid !== viewerUid) return;
+          button.disabled = false;
+          button.textContent = 'تأكيد';
+          toast(authErrorMessage(error));
+        });
       }
       break;
     }
@@ -2757,40 +3738,30 @@ function handleAction(action, button) {
       if (input) { input.focus(); input.setSelectionRange(input.value.length,input.value.length); }
       break;
     }
-    case 'chat-send-sticker':
-      appendConversationMessage({ sticker: button.dataset.sticker, mine: true, time: 'الآن' });
+    case 'chat-send-sticker': {
+      const sticker = String(button.dataset.sticker || '');
+      if (!/^chat-sticker-(?:white|hijabi)-[1-4]$/.test(sticker)) return toast('هذا الملصق غير متاح.');
       state.chatPickerTab = null;
-      render(false);
-      scrollChatToBottom();
+      void sendCurrentChatMessage({ messageType: 'sticker', body: sticker, successMessage: 'تم إرسال الملصق.' });
       break;
+    }
     case 'chat-choose-file': {
       const fileInput = document.getElementById('chat-file-input');
       if (!fileInput) break;
       const type = button.dataset.type || 'image';
       fileInput.dataset.mediaType = type;
-      fileInput.accept = type === 'video' ? 'video/*' : type === 'gif' ? 'image/gif' : 'image/*';
+      fileInput.accept = type === 'video' ? 'video/mp4,video/webm' : type === 'gif' ? 'image/gif' : 'image/jpeg,image/png,image/webp,image/avif,image/gif';
       fileInput.click();
       break;
     }
     case 'chat-record':
-      if (!state.recording) {
-        state.recording = true;
-        state.recordingStartedAt = Date.now();
-        state.chatPickerTab = null;
-        render(false);
-        toast('جارٍ التسجيل… اضغط لإرسال الرسالة الصوتية');
-      } else {
-        const duration = Math.max(1,Math.round((Date.now()-(state.recordingStartedAt || Date.now()))/1000));
-        appendConversationMessage({ voice: true, duration, mine: true, time: 'الآن' });
-        state.recording = false;
-        render(false);
-        scrollChatToBottom();
-        toast('تم إرسال الرسالة الصوتية');
-      }
+      if (state.chatRecordStarting) cancelChatRecording();
+      else if (state.recording) stopChatRecording({ send: true });
+      else void startChatRecording();
       break;
     case 'chat-copy-handle': {
       const current = state.currentChat || chats[0];
-      const handle = current?.userHandle || (String(current?.handle || '').startsWith('@') ? current.handle : '');
+      const handle = chatHandleLabel(current);
       if (!handle) return toast('لا يوجد اسم مستخدم مسجل لهذه المحادثة.');
       if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(handle).catch(()=>{});
       closeModal();
@@ -2798,22 +3769,17 @@ function handleAction(action, button) {
       break;
     }
     case 'chat-pin': {
-      const current = state.currentChat || chats[0];
+      const current = state.currentChat;
       if (!current) return toast('لا توجد محادثة محددة.');
-      current.pinned = !current.pinned;
-      persistUserData();
-      closeModal();
-      toast(current.pinned ? 'تم تثبيت المحادثة' : 'تم إلغاء تثبيت المحادثة');
+      const pinned = !current.pinned;
+      persistConversationPreferences(current,{pinned},pinned?'تم تثبيت المحادثة':'تم إلغاء تثبيت المحادثة');
       break;
     }
     case 'chat-mute': {
-      const current = state.currentChat || chats[0];
+      const current = state.currentChat;
       if (!current) return toast('لا توجد محادثة محددة.');
-      const name = current.name;
-      if (state.chatMuted.has(name)) { state.chatMuted.delete(name); toast('تم إلغاء كتم الإشعارات'); }
-      else { state.chatMuted.add(name); toast('تم كتم الإشعارات'); }
-      persistUserData();
-      closeModal();
+      const muted = !current.muted;
+      persistConversationPreferences(current,{muted},muted?'تم كتم الإشعارات':'تم إلغاء كتم الإشعارات');
       break;
     }
     case 'chat-wallpaper': setModal('chat-wallpaper'); break;
@@ -2825,59 +3791,80 @@ function handleAction(action, button) {
       toast('تم تحديث خلفية المحادثة');
       break;
     case 'chat-block': {
-      const current = state.currentChat || chats[0];
+      const current = state.currentChat;
       if (!current) return toast('لا توجد محادثة محددة.');
-      const name = current.name;
-      if (state.chatBlocked.has(name)) {
-        state.chatBlocked.delete(name);
-        persistUserData();
-        closeModal();
-        toast('تم إلغاء حظر المستخدم');
+      if (current.blocked) {
+        persistConversationPreferences(current,{blocked:false},'تم إلغاء حظر المستخدم');
       } else setModal('chat-confirm',{operation:'block'});
       break;
     }
     case 'chat-clear': setModal('chat-confirm',{operation:'clear'}); break;
     case 'chat-delete-contact': setModal('chat-confirm',{operation:'delete-contact'}); break;
-    case 'chat-report': setModal('chat-report'); break;
+    case 'chat-report':
+      if (!state.currentChat?.targetUid) return toast('لا يمكن تحديد صاحب الحساب للإبلاغ عنه.');
+      setModal('chat-report');
+      break;
     case 'chat-confirm-action': {
       const operation = button.dataset.operation || 'clear';
-      const current = state.currentChat || chats[0];
-      if (!current) return toast('لا توجد محادثة محددة.');
+      const current = state.currentChat;
+      const conversationId = String(state.currentConversationId || current?.id || '');
+      if (!current || !conversationId) return toast('لا توجد محادثة محددة.');
+      const viewerUid = state.authUser?.uid || '';
       if (operation === 'block') {
-        state.chatBlocked.add(current.name);
-        persistUserData();
-        closeModal();
-        toast('تم حظر المستخدم');
+        persistConversationPreferences(current,{blocked:true},'تم حظر المستخدم');
       } else if (operation === 'clear') {
-        state.currentMessages = [];
-        state.chatHistory[`chat:${current.name}`]=[];
-        state.chatDraft = '';
-        persistUserData();
-        closeModal();
-        render(false);
-        toast('تم حذف محتوى الدردشة');
+        button.disabled = true;
+        button.textContent = 'جار التنفيذ…';
+        void clearChatHistory(conversationId).then(() => {
+          if (state.authUser?.uid !== viewerUid) return;
+          state.currentMessages = [];
+          state.chatMessagesRequest += 1;
+          state.chatMessagesLoading = false;
+          state.chatMessagesError = '';
+          state.chatDraft = '';
+          state.modal = null;
+          render(false);
+          void refreshChatInbox({ force: true });
+          toast('تم مسح سجل المحادثة من حسابك.');
+        }).catch(error => {
+          if (state.authUser?.uid !== viewerUid) return;
+          button.disabled = false;
+          button.textContent = 'تأكيد';
+          toast(authErrorMessage(error));
+        });
       } else {
-        const index = chats.indexOf(current);
-        if (index >= 0) chats.splice(index,1);
-        delete state.chatHistory[`chat:${current.name}`];
-        state.currentChat = null;
-        state.currentMessages = [];
-        state.chatDraft = '';
-        state.chatPickerTab = null;
-        state.page = 'chats';
-        state.chatsTab = 'conversations';
-        state.modal = null;
-        persistUserData();
-        render(true);
-        toast('تم حذف جهة التواصل');
+        button.disabled = true;
+        button.textContent = 'جار التنفيذ…';
+        void archiveChat(conversationId).then(() => {
+          if (state.authUser?.uid !== viewerUid) return;
+          const index = chats.findIndex(item => item.id === conversationId);
+          if (index >= 0) chats.splice(index,1);
+          state.currentChat = null;
+          state.currentConversationId = '';
+          state.currentMessages = [];
+          state.chatMessagesRequest += 1;
+          state.chatDraft = '';
+          state.chatPickerTab = null;
+          state.page = 'chats';
+          state.chatsTab = 'conversations';
+          state.modal = null;
+          render(true);
+          void refreshChatInbox({ force: true });
+          toast('تم إخفاء المحادثة من صندوق الرسائل.');
+        }).catch(error => {
+          if (state.authUser?.uid !== viewerUid) return;
+          button.disabled = false;
+          button.textContent = 'تأكيد';
+          toast(authErrorMessage(error));
+        });
       }
       break;
     }
     case 'open-group': openGroup(button.dataset.index,button.dataset.groupId||''); break;
     case 'members': state.memberQuery=''; setModal('members'); break;
-    case 'start-member-chat': startMemberChat(button.dataset.index); break;
+    case 'start-member-chat': startMemberChat(button.dataset.uid || ''); break;
     case 'create-group': setModal('create-group'); break;
-    case 'join-group': enterGroupRoom(state.currentGroupData || getManagedGroups()[state.currentGroup] || null); break;
+    case 'join-group': void enterGroupRoom(state.currentGroupData || getManagedGroups()[state.currentGroup] || null); break;
     case 'rules': state.returnPage=state.page; state.page='rules'; render(true); break;
     case 'language': state.modal?.type === 'language' ? closeModal() : setModal('language'); break;
     case 'select-language': state.language=button.dataset.language; persistUserData(); closeModal(); toast(`تم اختيار اللغة: ${state.language}`); break;
@@ -3047,7 +4034,29 @@ function handleAction(action, button) {
     case 'open-article': openItemDetail('article',button.dataset.id||''); break;
     case 'open-event': openSection('الفعاليات'); break;
     case 'edit-profile': beginEditProfile(); break;
+    case 'profile-avatar-choose': document.getElementById('profile-avatar-input')?.click(); break;
+    case 'profile-avatar-reset': {
+      if (state.profileCoverBusy) break;
+      const draft = state.profileAvatarDraft;
+      if (!draft) break;
+      if (draft.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
+      Object.assign(draft, { file: null, image: null, imagePromise: null, objectUrl: state.authUser?.photoURL || '', clear: true, error: false });
+      renderModal();
+      refreshProfileEditLivePreview();
+      break;
+    }
     case 'profile-cover-choose': document.getElementById('profile-cover-input')?.click(); break;
+    case 'profile-cover-reset': {
+      if (state.profileCoverBusy) break;
+      const draft = state.profileCoverDraft;
+      if (!draft) break;
+      if (draft.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(draft.objectUrl);
+      Object.assign(draft, { file: null, image: null, imagePromise: null, objectUrl: '', clear: true, zoom: 1, x: 0.5, y: 0.5 });
+      renderModal();
+      refreshProfileEditLivePreview();
+      break;
+    }
+    case 'profile-effect': void chooseProfileEffect(button.dataset.kind || '', button.dataset.effect || 'default'); break;
     case 'settings': openSection('الإعدادات'); break;
     case 'profile-options': setModal('profile-options'); break;
     case 'more-item': {
@@ -3093,6 +4102,10 @@ function handleAction(action, button) {
       if (!item) break;
       if (state.walletStatus !== 'ready') return toast('يجب تحميل رصيد محفظتك قبل الشراء.');
       if (state.purchasedItems.has(item.id)) return toast('هذا العنصر موجود لديك بالفعل.');
+      if ([PROFILE_AVATAR_MOTION_ITEM, PROFILE_COVER_MOTION_ITEM].includes(item.id)) {
+        setModal('profile-effect-purchase-confirm', { itemId: item.id });
+        break;
+      }
       const uid = state.authUser?.uid;
       void purchaseStoreItem(item.id).then(result => {
         if (state.authUser?.uid !== uid) return;
@@ -3109,6 +4122,45 @@ function handleAction(action, button) {
         }
         render(false);
         toast(callableArabicMessage(error, 'تعذر إتمام الشراء الآن.'));
+      });
+      break;
+    }
+    case 'confirm-profile-effect-purchase': {
+      const itemId = String(button.dataset.id || state.modal?.itemId || '');
+      const item = [PROFILE_AVATAR_MOTION_ITEM, PROFILE_COVER_MOTION_ITEM].includes(itemId)
+        ? getManagedStoreItems().find(entry => entry.id === itemId)
+        : null;
+      if (!item) return toast('هذا التأثير غير متاح في متجر العناصر.');
+      if (state.profileEffectBusy) break;
+      if (state.purchasedItems.has(itemId)) {
+        closeModal();
+        return toast('هذا التأثير موجود لديك بالفعل.');
+      }
+      if (state.walletStatus !== 'ready') return toast('يجب تحميل رصيد محفظتك قبل تأكيد الشراء.');
+      if (state.coins < item.cost) return toast(`رصيدك غير كافٍ؛ تحتاج ${item.cost} عملة.`);
+      const uid = state.authUser?.uid;
+      state.profileEffectBusy = true;
+      renderModal();
+      void purchaseStoreItem(itemId).then(result => {
+        if (state.authUser?.uid !== uid) return;
+        state.coins = result.balance;
+        state.purchasedItems.add(itemId);
+        state.walletStatus = 'ready';
+        state.walletError = '';
+        state.profileEffectBusy = false;
+        closeModal();
+        render(false);
+        toast(result.alreadyOwned ? 'هذا التأثير موجود لديك بالفعل.' : `تم شراء ${item.title}؛ يمكنك تفعيله من تعديل الملف الشخصي.`);
+      }).catch(error => {
+        if (state.authUser?.uid !== uid) return;
+        state.profileEffectBusy = false;
+        console.warn('Could not purchase a profile effect:', error?.code || error?.message);
+        if (String(error?.code || '').endsWith('/failed-precondition')) {
+          state.walletStatus = 'idle';
+          state.walletError = '';
+        }
+        render(false);
+        toast(callableArabicMessage(error, 'تعذر إتمام شراء التأثير الآن.'));
       });
       break;
     }
@@ -3168,7 +4220,16 @@ function handleAction(action, button) {
       persistUserData();renderModal();toast(state.savedPosts.has(articleId)?'تم حفظ المقال':'تمت إزالة المقال من المحفوظات');break;
     }
     case 'toast': toast(button.dataset.message || 'تم'); break;
-    case 'new-chat': state.memberQuery='';setModal('members',{mode:'new-chat'}); break;
+    case 'new-chat':
+      clearTimeout(state.chatPeopleTimer);
+      state.memberQuery = '';
+      state.chatPeople = [];
+      state.chatPeopleLoading = false;
+      state.chatPeopleError = '';
+      state.chatPeopleRequest += 1;
+      setModal('members',{mode:'new-chat'});
+      focusSearchInput('[data-bind="member-search"]');
+      break;
   }
 }
 
@@ -3202,6 +4263,10 @@ document.addEventListener('keydown', (event) => {
 });
 document.addEventListener('input', (event) => {
   const target = event.target;
+  if (state.modal?.type === 'edit-profile' && target.name && state.profileEditDraft && Object.hasOwn(state.profileEditDraft, target.name)) {
+    state.profileEditDraft[target.name] = target.value;
+    refreshProfileEditLivePreview();
+  }
   if (target.id === 'profile-cover-zoom') {
     if (state.profileCoverDraft?.file) {
       state.profileCoverDraft.zoom = Math.min(3, Math.max(1, Number(target.value) || 1));
@@ -3224,6 +4289,13 @@ document.addEventListener('input', (event) => {
   if (target.classList?.contains('chat-message-input')) {
     state.chatDraft = target.value;
     target.closest('.chat-compose')?.classList.toggle('has-draft',Boolean(state.chatDraft.trim()));
+  }
+  if (target.dataset.bind === 'chat-search') {
+    state.chatQuery = target.value;
+    const content = document.getElementById('chat-list-content');
+    if (content) content.innerHTML = chatListContent(state.chatsTab === 'groups' ? 'group' : 'direct');
+    const clearButton = target.closest('.chat-inbox-controls')?.querySelector('.chat-search-clear');
+    clearButton?.classList.toggle('visible',Boolean(state.chatQuery));
   }
   if (target.dataset.bind === 'group-search') {
     state.groupQuery = target.value;
@@ -3252,10 +4324,14 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.bind === 'member-search') {
     state.memberQuery = target.value;
-    const root = document.getElementById('modal-root');
-    renderModal();
-    const next = root.querySelector('[data-bind="member-search"]');
-    if (next) { next.focus(); next.setSelectionRange(next.value.length,next.value.length); }
+    if (state.modal?.type === 'members' && state.modal.mode === 'new-chat') {
+      searchNewChatPeople(target.value);
+    } else {
+      const root = document.getElementById('modal-root');
+      renderModal();
+      const next = root.querySelector('[data-bind="member-search"]');
+      if (next) { next.focus(); next.setSelectionRange(next.value.length,next.value.length); }
+    }
   }
   if (target.dataset.bind === 'group-member-search') {
     state.groupMemberQuery = target.value;
@@ -3300,6 +4376,12 @@ for (const eventName of ['pointerup', 'pointercancel']) {
 window.addEventListener('resize', updateProfileCoverPreview);
 document.addEventListener('change', (event) => {
   const input = event.target;
+  if (input.id === 'profile-avatar-input') {
+    const profileAvatarFile = input.files?.[0];
+    input.value = '';
+    if (profileAvatarFile) selectProfileAvatarFile(profileAvatarFile);
+    return;
+  }
   if (input.id === 'profile-cover-input') {
     const profileCoverFile = input.files?.[0];
     input.value = '';
@@ -3308,24 +4390,19 @@ document.addEventListener('change', (event) => {
   }
   const file = input.files?.[0];
   if (!file) return;
-  const url = URL.createObjectURL(file);
   if (input.id === 'group-file-input') {
     const group=state.currentGroupData||chatGroups[0];
-    group.img=url;
+    if (!group) { input.value=''; return toast('لا توجد مجموعة محددة.'); }
+    group.img=URL.createObjectURL(file);
     input.value='';
     render(false);
-    toast('تم تحديث أيقونة المجموعة');
+    toast('تم تحديث أيقونة المجموعة على هذا الجهاز.');
     return;
   }
   if (input.id !== 'chat-file-input') return;
   const requestedType = input.dataset.mediaType || 'image';
-  const mediaType = file.type.startsWith('video/') || requestedType === 'video' ? 'video' : 'image';
-  appendConversationMessage({ mediaURL:url, mediaType, fileName:file.name, mine:true, time:'الآن' });
-  state.chatPickerTab = null;
   input.value = '';
-  render(false);
-  scrollChatToBottom();
-  toast(mediaType === 'video' ? 'تم إرفاق الفيديو' : 'تم إرفاق الصورة');
+  void sendSelectedChatFile(file,requestedType);
 });
 document.addEventListener('submit', async (event) => {
   const form = event.target;
@@ -3459,57 +4536,75 @@ document.addEventListener('submit', async (event) => {
     const data = new FormData(form);
     const displayName = String(data.get('displayName') || '').trim();
     const bio = String(data.get('bio') || '').trim();
+    const location = String(data.get('location') || '').trim();
+    const birthDate = String(data.get('birthDate') || '').trim();
     if (!displayName) return toast('اكتب اسمًا صالحًا.');
+    if (displayName.length > 60 || bio.length > 180 || location.length > 120) return toast('تحقق من طول الاسم والنبذة والموقع.');
     if (state.profileCoverBusy) return;
     const uid = state.authUser.uid;
+    const avatarDraft = state.profileAvatarDraft;
+    const coverDraft = state.profileCoverDraft;
+    if (avatarDraft?.error || coverDraft?.error) return toast('تعذر قراءة إحدى الصورتين؛ اختر صورة أخرى قبل الحفظ.');
     const submitButton = form.querySelector('[type="submit"]');
     const formControls = [...form.querySelectorAll('button,input,textarea,select')];
     const previousDisabled = formControls.map(control => control.disabled);
     state.profileCoverBusy = true;
     for (const control of formControls) control.disabled = true;
-    if (submitButton) submitButton.textContent = 'جارٍ رفع الصورة وحفظ التغييرات…';
+    if (submitButton) submitButton.textContent = 'جارٍ تجهيز الصور وحفظ التغييرات…';
     void (async () => {
       try {
-        let coverURL = '';
-        const draft = state.profileCoverDraft;
-        if (draft?.file) {
-          const blob = await createProfileCoverBlob(draft);
-          const suffix = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
-          const path = `profiles/${uid}/cover-${Date.now()}-${suffix}.jpg`;
-          const { data: uploaded, error: uploadError } = await supabase.storage.from('anmessa-files').upload(path, blob, {
-            contentType: 'image/jpeg',
-            cacheControl: '3600',
-            upsert: false
-          });
-          if (uploadError) throw uploadError;
-          coverURL = `supabase-storage://anmessa-files/${uploaded.path}`;
-        }
+        const avatarURL = await uploadProfileImage('avatar', avatarDraft, uid);
+        const coverURL = await uploadProfileImage('cover', coverDraft, uid);
         if (state.authUser?.uid !== uid) return;
         const savedProfile = await callBackend('updateUserProfile', {
           displayName,
           bio,
-          ...(coverURL ? { coverURL } : {})
+          location,
+          birthDate,
+          avatarURL: avatarURL || null,
+          coverURL: coverURL || null,
+          clearAvatar: Boolean(avatarDraft?.clear && !avatarURL),
+          clearCover: Boolean(coverDraft?.clear && !coverURL),
+          avatarEffect: avatarDraft?.effect === 'animated' ? 'animated' : 'default',
+          coverEffect: coverDraft?.effect === 'animated' ? 'animated' : 'default'
         });
-        if (coverURL && savedProfile?.coverURL !== coverURL) {
-          throw new Error('لم يؤكد Supabase حفظ الغلاف؛ يلزم تحديث خدمة الملف الشخصي قبل اعتماد الصورة.');
+        if (!savedProfile || savedProfile.displayName !== displayName) {
+          throw new Error('لم يؤكد Supabase حفظ بيانات الملف الشخصي؛ حاول مجددًا.');
+        }
+        if (avatarURL && savedProfile.photoURL !== avatarURL) {
+          throw new Error('لم يؤكد Supabase حفظ الصورة الشخصية؛ حاول مجددًا.');
+        }
+        if (coverURL && savedProfile.coverURL !== coverURL) {
+          throw new Error('لم يؤكد Supabase حفظ الغلاف؛ حاول مجددًا.');
         }
         if (state.authUser?.uid !== uid) return;
         try { await updateCurrentUserProfile(displayName); }
         catch (error) { console.warn('Supabase already saved the profile name; local auth refresh was deferred:', error?.code || error?.message); }
         if (state.authUser?.uid !== uid) return;
         state.authUser.displayName = displayName;
-        state.profileBio = bio;
-        if (savedProfile?.coverURL) state.profileCover = await getSignedMediaUrl(savedProfile.coverURL).catch(() => '');
+        state.profileBio = String(savedProfile.bio ?? bio);
+        state.profileLocation = String(savedProfile.location ?? location);
+        state.profileBirthDate = String(savedProfile.birthDate ?? birthDate);
+        state.profileAvatar = await getSignedMediaUrl(savedProfile.photoURL || '').catch(() => '');
+        state.profileCover = await getSignedMediaUrl(savedProfile.coverURL || '').catch(() => '');
+        state.profileAvatarEffect = savedProfile.avatarEffect === 'animated' ? 'animated' : 'default';
+        state.profileCoverEffect = savedProfile.coverEffect === 'animated' ? 'animated' : 'default';
         persistUserData();
         state.profileCoverBusy = false;
         closeModal();
-        toast('تم حفظ الملف الشخصي في Supabase.');
+        toast('تم حفظ الملف الشخصي والصور في Supabase.');
       } catch (error) {
         state.profileCoverBusy = false;
         if (state.authUser?.uid !== uid) return;
         formControls.forEach((control, index) => { control.disabled = previousDisabled[index]; });
         if (submitButton) submitButton.textContent = 'حفظ التغييرات';
-        toast(`تعذر حفظ الملف الشخصي: ${error?.message || 'تحقق من اتصال Supabase ثم حاول مجددًا.'}`);
+        const raw = String(error?.message || '');
+        const message = /profile_effect_not_owned/i.test(raw)
+          ? 'التأثير المتحرك غير مملوك لهذا الحساب؛ اشتره يدويًا من متجر العناصر أولًا.'
+          : /invalid_profile_birth_date/i.test(raw)
+            ? 'تاريخ الميلاد غير صالح أو يقع في المستقبل.'
+            : raw || 'تحقق من اتصال Supabase ثم حاول مجددًا.';
+        toast(`تعذر حفظ الملف الشخصي: ${message}`);
       }
     })();
   } else if (form.dataset.form === 'review') {
@@ -3531,15 +4626,12 @@ document.addEventListener('submit', async (event) => {
         .catch(error => toast(`تعذر حفظ البلاغ: ${error.message || 'تحقق من الاتصال.'}`));
     } else toast('هذا المنشور التجريبي غير مرتبط بـSupabase؛ لم يتم إرسال البلاغ.');
   } else if (form.dataset.form === 'chat' || form.dataset.form === 'group-chat') {
+    if (state.recording || state.chatRecordStarting) return toast('أوقف التسجيل الصوتي قبل إرسال رسالة نصية.');
     const value = String(new FormData(form).get('message') || '').trim();
     if (!value) return;
-    if (form.dataset.form === 'group-chat' && state.currentGroupData?.staffOnly && state.currentGroupData.ownerUid !== state.authUser?.uid) return toast('الإرسال متاح لطاقم المجموعة فقط.');
-    appendConversationMessage({ text: value, mine: true, time: 'الآن' });
-    state.chatDraft = '';
-    state.chatPickerTab = null;
-    state.recording = false;
-    render(false);
-    scrollChatToBottom();
+    const expectedPage = form.dataset.form === 'group-chat' ? 'grouproom' : 'chatroom';
+    if (state.page !== expectedPage) return toast('افتح المحادثة مجددًا قبل الإرسال.');
+    void sendCurrentChatMessage({ messageType: 'text', body: value, clearDraft: true });
   } else if (form.dataset.form === 'group-edit') {
     const data = new FormData(form);
     const name = String(data.get('groupName')||'').trim();
@@ -3552,8 +4644,23 @@ document.addEventListener('submit', async (event) => {
     render(false);
     toast('تم حفظ تغييرات المجموعة');
   } else if (form.dataset.form === 'chat-report') {
-    closeModal();
-    toast('تم إرسال البلاغ إلى فريق الإشراف');
+    const current = state.currentChat;
+    const targetUid = String(current?.targetUid || '').trim();
+    if (!targetUid) return toast('تعذر تحديد الحساب المراد الإبلاغ عنه.');
+    const reason = String(new FormData(form).get('reason') || 'سبب آخر');
+    const uid = state.authUser.uid;
+    const submit = form.querySelector('[type="submit"]');
+    if (submit) { submit.disabled = true; submit.textContent = 'جار إرسال البلاغ…'; }
+    try {
+      await submitContentReport('user',targetUid,reason,'بلاغ مقدّم من خلال المحادثات الخاصة في أنميسا.');
+      if (state.authUser?.uid !== uid) return;
+      closeModal();
+      toast('تم إرسال البلاغ إلى فريق الإشراف.');
+    } catch (error) {
+      if (state.authUser?.uid !== uid) return;
+      if (submit) { submit.disabled = false; submit.textContent = 'إرسال البلاغ'; }
+      toast(authErrorMessage(error));
+    }
   }
 });
 
@@ -3574,6 +4681,7 @@ onAuthStateChanged(auth, user => {
   const version = ++authStateVersion;
   const previousUid = state.authUser?.uid || '';
   const nextUser = user || null;
+  if (previousUid !== (nextUser?.uid || '')) disconnectChatRealtime();
   state.authReady = true;
   state.authUser = nextUser;
   if (nextUser) rememberKnownAccount(nextUser);
@@ -3582,6 +4690,7 @@ onAuthStateChanged(auth, user => {
       state.modal = null;
       resetUserData();
       restoreUserData(nextUser.uid);
+      if (['chatroom','grouproom','group-members'].includes(state.page)) state.page = 'chats';
       state.userRole = 'member';
       state.roleReady = false;
     }
@@ -3609,6 +4718,7 @@ onAuthStateChanged(auth, user => {
       if (!['admin', 'owner'].includes(role)) clearAdminAccessDirectory();
       state.userRole = role;
       state.roleReady = true;
+      connectChatRealtime(nextUser.uid);
       if (state.page === 'admin' && !canAccessAdminPanel()) state.page = 'more';
       if (state.appSettings.notifications) void connectForegroundMessages();
       render(true);

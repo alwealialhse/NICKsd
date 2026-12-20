@@ -22,6 +22,7 @@ const TABS = [
   { id: 'overview', label: 'الرئيسية', roles: ['moderator', 'admin', 'owner'] },
   { id: 'users', label: 'المستخدمون', roles: ['admin', 'owner'] },
   { id: 'roles', label: 'الصلاحيات', roles: ['admin', 'owner'] },
+  { id: 'wallet', label: 'بنك العملات', roles: ['admin', 'owner'] },
   { id: 'posts', label: 'المنشورات', roles: ['moderator', 'admin', 'owner'] },
   { id: 'comments', label: 'التعليقات', roles: ['moderator', 'admin', 'owner'] },
   { id: 'reports', label: 'البلاغات', roles: ['moderator', 'admin', 'owner'] },
@@ -29,7 +30,7 @@ const TABS = [
   { id: 'logs', label: 'سجل العمليات', roles: ['owner'] },
   { id: 'settings', label: 'إعدادات النظام', roles: ['owner'] }
 ];
-const ui = { role: 'member', tab: 'overview', search: '', records: new Map(), mountedRoot: null, loading: false, requestId: 0, searchTimer: null, userPageToken: null, userRows: [] };
+const ui = { role: 'member', tab: 'overview', search: '', records: new Map(), mountedRoot: null, loading: false, requestId: 0, searchTimer: null, userPageToken: null, userRows: [], walletPageToken: null, walletRows: [], walletSelectedUser: null };
 const esc = value => String(value ?? '').replace(/[&<>\"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' })[character]);
 const isAdminSection = section => CONTENT_TABS.some(tab => tab.id === section);
 
@@ -115,6 +116,51 @@ function renderUserRows(users, rolePicker = false) {
 function renderRolePanel(users, canLoadMore = false) {
   return `<section class="admin-section"><div class="admin-section-heading"><div><h2>منح الصلاحيات</h2><p>اختر مستخدمًا من القائمة ثم حدّد رتبته. حساب المالك الثابت ${esc('alwealialhse@gmail.com')} محمي ولا يمكن تغييره أو تعطيله.</p></div></div><form class="admin-form admin-role-form" data-admin-form="set-role"><label>UID المستخدم<input name="uid" maxlength="128" autocomplete="off" required placeholder="Supabase UID"></label><label>الرتبة المطلوبة<select name="role"><option value="guest">زائر</option><option value="member">عضو</option><option value="moderator">مشرف</option>${ui.role === 'owner' ? '<option value="admin">مدير</option>' : ''}</select></label><button class="admin-primary" type="submit">تحديث الصلاحية</button></form>${ui.role === 'owner' ? '<p class="admin-note">المالك الكامل ثابت على البريد المعتمد؛ امنح المديرين أو المشرفين صلاحياتهم من القائمة أدناه.</p>' : ''}<h3 class="admin-list-title">المستخدمون والرتب</h3>${renderUserRows(users, true)}${canLoadMore ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : ''}</section>`;
 }
+
+function formatWalletBalance(value) {
+  const balance = Number(value);
+  return new Intl.NumberFormat('ar').format(Number.isSafeInteger(balance) && balance >= 0 ? balance : 0);
+}
+
+function renderWalletRows(users) {
+  if (!users.length) return '<div class="admin-empty">لا توجد حسابات مطابقة لهذا البحث.</div>';
+  return `<div class="admin-wallet-users">${users.map(user => {
+    const selected = ui.walletSelectedUser?.uid === user.uid;
+    return `<article class="admin-wallet-user"><div class="admin-wallet-user-main"><strong>${esc(user.displayName || 'بدون اسم')}</strong><small dir="ltr">${esc(user.email || '—')}</small><small>${esc(roleLabel(user.role))} · ${user.disabled ? 'موقوف' : 'نشط'}</small><small class="admin-wallet-uid" dir="ltr">${esc(user.uid)}</small></div><div class="admin-wallet-user-side"><span class="admin-wallet-current"><strong>${formatWalletBalance(user.balance)}</strong><small>عملة</small></span><button type="button" class="admin-small-button ${selected ? 'selected' : ''}" data-admin-action="select-wallet-user" data-uid="${esc(user.uid)}">${selected ? 'محدد' : 'اختيار'}</button></div></article>`;
+  }).join('')}</div>`;
+}
+
+function renderWalletAdjustForm(user) {
+  return `<section class="admin-wallet-editor"><div class="admin-wallet-selected"><div><h3>تعديل رصيد ${esc(user.displayName || 'المستخدم')}</h3><small dir="ltr">${esc(user.email || user.uid)}</small></div><div class="admin-wallet-balance"><strong>${formatWalletBalance(user.balance)}</strong><small>الرصيد الحالي</small></div></div><form class="admin-form" data-admin-form="wallet-adjust" data-target-uid="${esc(user.uid)}"><input type="hidden" name="requestId" value="${esc(user.requestId || '')}"><div class="admin-form-row"><label>نوع التعديل<select name="action"><option value="add">إضافة عملات</option><option value="deduct">خصم عملات</option></select></label><label>عدد العملات<input name="amount" type="number" min="1" max="1000000000" step="1" inputmode="numeric" required placeholder="مثال: 100"></label></div><label>سبب التعديل<textarea name="reason" maxlength="250" required placeholder="اكتب سببًا مختصرًا ليظهر في سجل العمليات"></textarea></label><button class="admin-primary" type="submit">تأكيد تعديل الرصيد</button></form><p class="admin-note">سيُسجّل التعديل في دفتر معاملات المحفظة وسجل العمليات الإدارية.</p></section>`;
+}
+
+function renderWalletPanel(users, canLoadMore, query) {
+  const term = String(query || '').trim();
+  const results = term.length < 1
+    ? '<div class="admin-empty">اكتب اسمًا أو جزءًا منه للبحث بالاسم أو البريد أو UID.</div>'
+    : renderWalletRows(users);
+  const selected = term.length >= 1 && ui.walletSelectedUser
+    ? renderWalletAdjustForm(ui.walletSelectedUser)
+    : '';
+  return `<section class="admin-section admin-wallet-section"><div class="admin-section-heading"><div><h2>بنك العملات</h2><p>ابحث عن أي مستخدم، ثم أضف العملات إلى رصيده أو اخصمها منه مع تسجيل السبب.</p></div></div><label class="admin-search admin-wallet-search"><span>اسم المستخدم أو البريد أو UID</span><input type="search" data-admin-search value="${esc(query)}" aria-label="بحث عن مستخدم في بنك العملات" placeholder="اكتب اسم المستخدم…" autocomplete="off"></label><p class="admin-note">تُنفّذ التعديلات عبر RPC محمي بصلاحية مدير أو مالك، ويُسجّل الرصيد قبل العملية وبعدها.</p>${results}${canLoadMore && term.length >= 1 ? '<button type="button" class="admin-more-button" data-admin-action="load-more-wallet-users">عرض نتائج إضافية</button>' : ''}${selected}</section>`;
+}
+
+function walletAdjustmentError(error) {
+  const message = String(error?.message || '');
+  const known = {
+    insufficient_wallet_balance: 'رصيد المستخدم لا يكفي لإتمام هذا الخصم.',
+    wallet_balance_limit: 'سيؤدي التعديل إلى تجاوز الحد الأعلى لرصيد المحفظة.',
+    invalid_wallet_adjustment: 'تحقق من نوع التعديل والمبلغ والسبب، ثم حاول مجددًا.',
+    wallet_request_conflict: 'تعارض معرّف العملية مع تعديل سابق؛ حدّث الصفحة قبل المحاولة مجددًا.',
+    profile_not_found: 'لم يعد حساب المستخدم موجودًا.',
+    invalid_text_representation: 'معرّف العملية غير صالح؛ أعد تحديد المستخدم وحاول مرة أخرى.'
+  };
+  if (known[message]) return known[message];
+  if (error?.code === '42501') return 'لا تملك الصلاحية اللازمة لتعديل رصيد العملات.';
+  if (error?.code === '23514') return 'تعذر تعديل الرصيد بسبب قيود المحفظة.';
+  return message || 'تعذر تعديل رصيد المستخدم.';
+}
+
 function safeDate(value) {
   if (!value) return '—';
   if (typeof value.toDate === 'function') return value.toDate().toLocaleString('ar');
@@ -224,6 +270,31 @@ async function loadSection(options = {}) {
       ui.userPageToken = result.nextPageToken || null;
       const loadMoreButton = ui.userPageToken ? '<button type="button" class="admin-more-button" data-admin-action="load-more-users">تحميل مستخدمين إضافيين</button>' : '';
       pane.innerHTML = section === 'roles' ? renderRolePanel(ui.userRows, Boolean(ui.userPageToken)) : `<section class="admin-section"><div class="admin-section-heading"><div><h2>إدارة المستخدمين</h2><p>الإيقاف لا يحذف الحساب أو بياناته.</p></div><label class="admin-search"><span>بحث</span><input type="search" data-admin-search value="${esc(search)}" aria-label="بحث عن مستخدم" placeholder="الاسم أو البريد أو UID"></label></div>${renderUserRows(ui.userRows)}${loadMoreButton}</section>`;
+    } else if (section === 'wallet') {
+      const appendWalletUsers = Boolean(options.appendWalletUsers && ui.walletPageToken);
+      const pageToken = appendWalletUsers ? ui.walletPageToken : undefined;
+      if (!appendWalletUsers) ui.walletRows = [];
+      if (search.trim().length < 1) {
+        ui.walletPageToken = null;
+        ui.walletRows = [];
+        ui.walletSelectedUser = null;
+        pane.innerHTML = renderWalletPanel(ui.walletRows, false, search);
+      } else {
+        const result = await callBackend('searchWalletUsers', {
+          search, pageSize: 25, ...(pageToken ? { pageToken } : {})
+        });
+        if (!isCurrent()) return;
+        if (!Array.isArray(result?.users)) throw new Error('استجابة البحث عن المحافظ غير صالحة.');
+        ui.walletRows = appendWalletUsers ? [...ui.walletRows, ...result.users] : result.users;
+        ui.walletPageToken = result.nextPageToken || null;
+        if (ui.walletSelectedUser) {
+          const selectedUser = ui.walletRows.find(user => user.uid === ui.walletSelectedUser.uid);
+          ui.walletSelectedUser = selectedUser
+            ? { ...selectedUser, requestId: ui.walletSelectedUser.requestId || crypto.randomUUID() }
+            : null;
+        }
+        pane.innerHTML = renderWalletPanel(ui.walletRows, Boolean(ui.walletPageToken), search);
+      }
     } else if (section === 'settings') {
       const records = await readCollection('system_settings');
       if(!isCurrent())return;
@@ -279,6 +350,9 @@ async function handleAdminClick(button) {
     ui.search = '';
     ui.userPageToken = null;
     ui.userRows = [];
+    ui.walletPageToken = null;
+    ui.walletRows = [];
+    ui.walletSelectedUser = null;
     await loadSection();
     return;
   }
@@ -288,17 +362,36 @@ async function handleAdminClick(button) {
     await loadSection({ appendUsers: true });
     return;
   }
+  if (action === 'load-more-wallet-users') {
+    if (!ui.walletPageToken) return;
+    button.disabled = true;
+    await loadSection({ appendWalletUsers: true });
+    return;
+  }
   if (button.dataset.adminTab) {
     if (!accessible(button.dataset.adminTab)) return setFeedback('لا تملك صلاحية فتح هذا القسم.', true);
     ui.tab = button.dataset.adminTab;
     ui.search = '';
     ui.userPageToken = null;
     ui.userRows = [];
+    ui.walletPageToken = null;
+    ui.walletRows = [];
+    ui.walletSelectedUser = null;
     document.querySelectorAll('[data-admin-tab]').forEach(tab => {
       tab.classList.toggle('active', tab.dataset.adminTab === ui.tab);
       tab.setAttribute('aria-current', tab.dataset.adminTab === ui.tab ? 'page' : 'false');
     });
     await loadSection();
+    return;
+  }
+  if (action === 'select-wallet-user') {
+    if (!accessible('wallet')) return setFeedback('لا تملك صلاحية تعديل أرصدة العملات.', true);
+    const user = ui.walletRows.find(item => item.uid === button.dataset.uid);
+    if (!user) return setFeedback('تعذر تحديد حساب المستخدم.', true);
+    ui.walletSelectedUser = { ...user, requestId: crypto.randomUUID() };
+    const pane = currentPane();
+    if (pane) pane.innerHTML = renderWalletPanel(ui.walletRows, Boolean(ui.walletPageToken), ui.search);
+    setFeedback(`تم تحديد ${user.displayName || 'المستخدم'} لتعديل رصيده.`);
     return;
   }
   if (action === 'select-role-user') {
@@ -370,7 +463,39 @@ async function handleAdminSubmit(form) {
   const submitButton = form.querySelector('[type="submit"]');
   if (submitButton) { submitButton.disabled = true; submitButton.setAttribute('aria-busy', 'true'); }
   try {
-    if (action === 'set-role') {
+    if (action === 'wallet-adjust') {
+      if (!accessible('wallet')) throw new Error('لا تملك صلاحية تعديل أرصدة العملات.');
+      const uid = String(form.dataset.targetUid || '').trim();
+      const selected = ui.walletSelectedUser;
+      if (!selected || selected.uid !== uid) throw new Error('أعد تحديد المستخدم قبل تعديل رصيده.');
+      const adjustment = String(data.get('action') || '');
+      const rawAmount = String(data.get('amount') || '').trim();
+      if (!['add','deduct'].includes(adjustment) || !/^\d+$/.test(rawAmount)) throw new Error('تحقق من نوع العملية وعدد العملات.');
+      const amount = Number(rawAmount);
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000000) throw new Error('يجب أن يكون عدد العملات بين 1 و1,000,000,000.');
+      const currentBalance = Number(selected.balance);
+      if (!Number.isSafeInteger(currentBalance) || currentBalance < 0) throw new Error('الرصيد الحالي غير صالح؛ حدّث قائمة المستخدمين.');
+      if (adjustment === 'deduct' && amount > currentBalance) throw new Error('لا يمكن خصم أكثر من الرصيد الحالي.');
+      if (adjustment === 'add' && currentBalance + amount > 1000000000) throw new Error('سيؤدي هذا الإيداع إلى تجاوز الحد الأعلى للرصيد.');
+      const reason = String(data.get('reason') || '').trim();
+      if (!reason || reason.length > 250) throw new Error('اكتب سببًا من 1 إلى 250 حرفًا.');
+      const requestId = String(data.get('requestId') || selected.requestId || '').trim();
+      if (!requestId) throw new Error('تعذر إنشاء معرّف آمن للعملية؛ أعد تحديد المستخدم.');
+      const delta = adjustment === 'add' ? amount : -amount;
+      const expectedBalance = currentBalance + delta;
+      const actionLabel = adjustment === 'add' ? 'إضافة' : 'خصم';
+      if (!window.confirm(`${actionLabel} ${formatWalletBalance(amount)} عملة إلى ${selected.displayName || 'المستخدم'}؟ الرصيد الحالي: ${formatWalletBalance(currentBalance)} · الرصيد بعد العملية: ${formatWalletBalance(expectedBalance)} · السبب: ${reason}`)) return;
+      const result = await callBackend('adjustWallet', { uid, action: adjustment, amount, reason, requestId });
+      if (result?.uid !== uid || !Number.isSafeInteger(result.balance) || result.balance < 0 || result.balance > 1000000000) {
+        throw new Error('استجابة تعديل رصيد المحفظة غير صالحة؛ أعد تحميل البيانات للتحقق.');
+      }
+      ui.walletSelectedUser = { ...selected, balance: result.balance, requestId: crypto.randomUUID() };
+      ui.walletRows = ui.walletRows.map(user => user.uid === uid ? { ...user, balance: result.balance } : user);
+      setFeedback(result.duplicate
+        ? `تم التحقق من العملية المسجلة سابقًا؛ الرصيد الحالي ${formatWalletBalance(result.balance)} عملة.`
+        : `تم ${actionLabel} ${formatWalletBalance(amount)} عملة بنجاح؛ الرصيد الحالي ${formatWalletBalance(result.balance)} عملة.`);
+      await loadSection();
+    } else if (action === 'set-role') {
       await callBackend('setUserRole', { uid: String(data.get('uid') || '').trim(), role: data.get('role') });
       setFeedback('تم تحديث الرتبة؛ سيُحدّث المستخدم رمز الدخول عند تسجيله أو تحديث الجلسة.');
       await loadSection();
@@ -452,7 +577,7 @@ async function handleAdminSubmit(form) {
       setFeedback(`نُشر الإشعار إلى ${result.sent} حساب.`);
     }
   } catch (error) {
-    setFeedback(error.message || 'تعذر تنفيذ العملية.', true);
+    setFeedback(action === 'wallet-adjust' ? walletAdjustmentError(error) : error.message || 'تعذر تنفيذ العملية.', true);
   } finally {
     if (submitButton) { submitButton.disabled = false; submitButton.removeAttribute('aria-busy'); }
   }
@@ -477,6 +602,11 @@ if (typeof document !== 'undefined') {
   document.addEventListener('input', event => {
     const input = event.target;
     if (!input?.dataset?.adminSearch || !input.closest('#admin-root')) return;
+    if (ui.tab === 'wallet') {
+      ui.walletPageToken = null;
+      ui.walletRows = [];
+      ui.walletSelectedUser = null;
+    }
     ui.search = input.value;
     clearTimeout(ui.searchTimer);
     ui.searchTimer = setTimeout(() => { void loadSection(); }, 250);
